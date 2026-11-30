@@ -152,18 +152,19 @@ export function series(s, c, p, g, method) {
 // on screen at once. The same number is used by CSS (fitStyle) and by the pages (maxPlotHeight).
 export const FIT_GAP = 56;
 export const maxPlotHeight = () => Math.max(240, Math.round((window.innerHeight || 800) - FIT_GAP));
-// width:100% as before, but never wider than keeps a W x H picture within the screen height
-export function fitStyle(W, H) {
-  const k = (W / H).toFixed(4);
-  return `width:100%;height:auto;display:block;margin:0 auto;max-width:calc((100vh - ${FIT_GAP}px) * ${k});max-width:calc((100dvh - ${FIT_GAP}px) * ${k})`;
+// width:100% as before, but never wider than keeps a W x H picture within the screen height;
+// px: also never wider than W pixels (a picture drawn for an exact size keeps its aspect and centres)
+export function fitStyle(W, H, px = false) {
+  const k = (W / H).toFixed(4), cap = v => px ? `min(${W}px, ${v})` : v;
+  return `width:100%;height:auto;display:block;margin:0 auto;max-width:${cap(`calc((100vh - ${FIT_GAP}px) * ${k})`)};max-width:${cap(`calc((100dvh - ${FIT_GAP}px) * ${k})`)}`;
 }
 
 // ---------- canvas helpers ----------
-function axesCanvas(W, H, pad) {
+function axesCanvas(W, H, pad, px = false) {
   const cv = document.createElement('canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   cv.width = W * dpr; cv.height = H * dpr;
-  cv.style.cssText = fitStyle(W, H);
+  cv.style.cssText = fitStyle(W, H, px);
   const g = cv.getContext('2d');
   g.scale(dpr, dpr);
   g.fillStyle = TH.bg; g.fillRect(0, 0, W, H);
@@ -204,7 +205,7 @@ function finiteRange(rows) {
 export function map2d(x, freqs, rows, kind, label, onPick, yAxis = 'frequency, GHz', guides = [], size = 0) {
   // size: one number (square) or [width, height]
   const [W, H] = Array.isArray(size) ? size : [size || 900, size || 460], pad = { l: 64, r: 70, t: 20, b: 40 };
-  const A = axesCanvas(W, H, pad), g = A.g;
+  const A = axesCanvas(W, H, pad, Array.isArray(size)), g = A.g;
   const [lo, hi] = finiteRange(rows);
   const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b, nr = rows.length, nc = x.length;
   const f0 = freqs[0], f1 = freqs[nr - 1];
@@ -273,7 +274,7 @@ function fmt(v) { return Math.abs(v) >= 1000 ? Math.round(v).toString() : v.toPr
 // pseudo-3D "waterfall": curves from back (high freq) to front, each hiding what is behind it
 export function waterfall(x, freqs, rows, label, guides = [], size = 0) {
   const [W, H] = Array.isArray(size) ? size : [size || 900, size || 520], pad = { l: 40, r: 30, t: 20, b: 40 };
-  const A = axesCanvas(W, H, pad), g = A.g;
+  const A = axesCanvas(W, H, pad, Array.isArray(size)), g = A.g;
   const n = rows.length, [lo, hi] = finiteRange(rows);
   // depth offsets and curve height scale with the canvas (old fixed 900x520 layout kept for the default size)
   const avail = H - pad.t - pad.b, ox0 = size ? 0.2 * W : 180, dep = size ? 0.3 * avail : 230;
@@ -405,7 +406,7 @@ export function percentileRange(arrs, lo = 0.5, hi = 99.5) {
 }
 
 // series: [{x, y, color, dash, width, name}]; opts: {height, xLabel, yLabel, yr, guides:[{x,label}], labels:[{y,text,color}],
-//   onClick(x), onZoom(x0,x1), mark: x, yTicks: true, logX}
+//   onClick(x), onZoom(x0,x1), mark: x, yTicks: true, logX, maxHeight, pxWidth (no wider than width px)}
 export function chart(series, opts = {}) {
   const W = opts.width || 900, P = { l: 66, r: opts.y2 ? 62 : 16, t: 14, b: 40 };
   const xs = series.flatMap(s => s.x), x0 = opts.xr ? opts.xr[0] : Math.min(...xs), x1 = opts.xr ? opts.xr[1] : Math.max(...xs);
@@ -420,7 +421,7 @@ export function chart(series, opts = {}) {
   const X = v => P.l + (tx(v) - tx(x0)) / (tx(x1) - tx(x0)) * (W - P.l - P.r);
   const Y = v => H - P.b - (v - y0) / (y1 - y0) * (H - P.t - P.b);
   const Y2 = v => H - P.b - (v - v0) / (v1 - v0) * (H - P.t - P.b);
-  const svg = se('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': (opts.yLabel || '') + ' vs ' + (opts.xLabel || ''), style: fitStyle(W, H) + ';touch-action:pan-y' });
+  const svg = se('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': (opts.yLabel || '') + ' vs ' + (opts.xLabel || ''), style: fitStyle(W, H, opts.pxWidth) + ';touch-action:pan-y' });
   const clip = 'c' + Math.random().toString(36).slice(2);
   svg.append(se('rect', { x: 0, y: 0, width: W, height: H, fill: TH.bg }));
   const d = se('defs', {}); const cp = se('clipPath', { id: clip }); cp.append(se('rect', { x: P.l, y: P.t, width: W - P.l - P.r, height: H - P.t - P.b })); d.append(cp); svg.append(d);
