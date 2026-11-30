@@ -89,10 +89,15 @@ export async function gunzipIfNeeded(buf) {
   return new Response(s).arrayBuffer();
 }
 
+// an http address cannot be read from an https page (mixed content), whatever the server allows
+export const blockedByHttps = url => location.protocol === 'https:' && /^http:/i.test(url);
+
 export function httpSource({ id, name, url, format }) {
-  const base = url.endsWith('/') ? url : url + '/';
+  let base = url.endsWith('/') ? url : url + '/';
+  // the same server as the page: read by path, so http/https of the page does not matter
+  try { const u = new URL(base, location.href); if (u.host === location.host) base = location.origin + u.pathname; } catch (e) { /* keep */ }
   const src = {
-    id, name, kind: 'http', format, url: base,
+    id, name, kind: 'http', format, url: base, blocked: blockedByHttps(base) ? 'https' : null,
     list: rel => listLevel(src.url, src.url + rel),
     href: rel => src.url + rel,
     read: async rel => gunzipIfNeeded(await fetchBytes(src.url + rel)),
@@ -132,21 +137,26 @@ export function localSource(fileList) {
   return src;
 }
 
-// Sources offered on the data page, in this order: the copy shipped with the site, the server itself when
-// the site is served from spbf.sao.ru, data/config.json "archives" (level2) and "sspc" (SSPC level1 on
+// Sources offered on the data page, in this order: the copy shipped with the site, data/config.json
+// "archives" (level2 *_out.fits, e.g. spbf.sao.ru/data/level2/; {id, name, url}) and "sspc" (SSPC level1 on
 // solar.sao.ru, read like sunview). A remote archive needs Apache autoindex and, for another site, https
-// and CORS.
+// and CORS; on the same server as the page neither is needed.
 export const SSPC_DEFAULT = 'https://solar.sao.ru/data/sspc/sun/level1/';
 
 export async function sources() {
   let cfg = {};
   try { const r = await fetch('data/config.json', { cache: 'no-cache' }); if (r.ok) cfg = await r.json(); } catch (e) { /* no config */ }
   const out = [httpSource({ id: 'copy', name: 'site copy (real scan 06.11.2026)', url: new URL('data/ratan/', location.href).href, format: 'level2' })];
-  if (location.hostname === 'spbf.sao.ru') out.push(httpSource({ id: 'spbf', name: 'spbf.sao.ru', url: location.origin + '/data/ratan/', format: 'level2' }));
-  (cfg.archives || []).forEach((a, i) => { if (a && a.url) out.push(httpSource({ id: 'arc' + i, name: a.name || a.url, url: a.url, format: 'level2' })); });
+  (cfg.archives || []).forEach((a, i) => { if (a && a.url) out.push(httpSource({ id: a.id || 'arc' + i, name: a.name || a.url, url: a.url, format: 'level2' })); });
   const s = cfg.sspc === undefined ? { name: 'solar.sao.ru — SSPC level1', url: SSPC_DEFAULT } : cfg.sspc;
   if (s && s.url) out.push(httpSource({ id: 'sspc', name: s.name || s.url, url: s.url, format: 'sspc' }));
   return out;
+}
+
+// default source: an archive on the same server as the page (the site opened from spbf.sao.ru), else the copy
+export function defaultSourceId(list) {
+  const same = list.find(x => x.id !== 'copy' && x.url && x.url.startsWith(location.origin + '/'));
+  return same ? same.id : 'copy';
 }
 
 // Open a source: read the top level; if it has no year directories but one "level1/" (or "sun/") step

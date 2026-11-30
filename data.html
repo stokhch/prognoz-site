@@ -179,7 +179,7 @@
       <details class="card prose help-box" id="help">
         <summary><b>Help</b> — how to use this page</summary>
         <ul>
-          <li><b>Archive</b> (left): years → months → scans. The list above the tree chooses the source: the <b>site copy</b> (level2 <code>YYYYMMDD_hhmmss_sunAZ_out.fits</code>, local time in the name, LT = UT+3); <b>SSPC level1</b> straight from solar.sao.ru (<code>…_sun+AZ.fits</code>, marked L1: right and left polarization turned into I = (R+L)/2, V = (R−L)/2; needs the server to allow reading from this site, CORS); <b>this computer</b> — a folder or files picked or dropped on the panel, read in the browser, nothing is uploaded. The link button copies a link to the open scan (not for files on this computer).</li>
+          <li><b>Archive</b> (left): years → months → scans. The list above the tree chooses the source: the <b>site copy</b> (level2 <code>YYYYMMDD_hhmmss_sunAZ_out.fits</code>, local time in the name, LT = UT+3); <b>spbf.sao.ru level2</b> (the processed archive, same names); <b>SSPC level1</b> straight from solar.sao.ru (<code>…_sun+AZ.fits</code>, marked L1: right and left polarization turned into I = (R+L)/2, V = (R−L)/2; needs the server to allow reading from this site, CORS); <b>this computer</b> — a folder or files picked or dropped on the panel, read in the browser, nothing is uploaded. The link button copies a link to the open scan (not for files on this computer).</li>
           <li><b>Scans</b> modes: <b>Forecast</b> — the picture of the forecast page; <b>Scan</b> — one channel (arrows step channels, ✕ removes it); <b>Overlay</b> — channels on one scale, blue = low, orange = high frequency; <b>Stacked</b> — each channel on its own scale; <b>Grid</b> — a small plot per channel; <b>Map</b>, <b>Contours</b> — frequency × position; <b>3D</b> — channels in depth, high frequencies in front.</li>
           <li><b>Stokes</b>: I, V, R = I+V, L = I−V, p = V/I, and the pairs I+V (V on the right axis) and R+L. <b>X range</b>: disk, ±2 R☉, whole record; drag on a chart or turn the mouse wheel over it to zoom (Shift+wheel moves along X), ⟲ resets. <b>Y</b>: full range or robust (0.5–99.5% on the disk).</li>
           <li><b>Channels</b>: pick channels, remove bad ones (kept per file in the browser; “auto” = dropped on reading, I &gt; 10× median). <b>Noisy ◀ ▶</b> (key N) walks working channels from the noisiest down; dead and broken ones are skipped.</li>
@@ -210,7 +210,7 @@ import { legend, PALETTE } from './assets/plot.js';
 import * as V from './assets/views.js';
 import { fitQuietSun } from './assets/quietsun.js';
 import { regionsFor, projectHelio, scanX } from './assets/regions.js';
-import { sources, openSource, localSource, parseName, isScan } from './assets/archive.js';
+import { sources, openSource, localSource, parseName, isScan, defaultSourceId } from './assets/archive.js';
 import { readLevel2, clean, subset, badChannels, value } from './assets/fits.js';
 import { render } from './assets/scanplot.js';
 import { goesFor, flareClass } from './assets/goes.js';
@@ -281,12 +281,12 @@ function lazyDetails(label, loader, open = false) {
 async function initSources() {
   st.srcs = await sources();
   const sel = $('arc-src');
-  sel.replaceChildren(...st.srcs.map(x => el('option', { value: x.id, text: x.name + (x.format === 'sspc' ? '' : ' · level2') })),
+  sel.replaceChildren(...st.srcs.map(x => el('option', { value: x.id, text: x.name + (x.blocked ? ' (http: not from https)' : '') })),
     el('option', { value: 'disk', text: 'this computer (folder or files)…' }));
   const w = parseHash();
   let id = w ? w.id : null;
   if (!id) { try { id = localStorage.getItem(SRC_KEY); } catch (e) { /* no storage */ } }
-  if (!id || (id !== 'disk' && !st.srcs.some(x => x.id === id)) || id === 'disk') id = 'copy';
+  if (!id || (id !== 'disk' && !st.srcs.some(x => x.id === id)) || id === 'disk') id = defaultSourceId(st.srcs);
   sel.value = id;
 }
 
@@ -309,8 +309,12 @@ async function buildTree() {
   catch (e) {
     st.arc = null;
     $('src').replaceChildren('Source unavailable: ', el('a', { href: src.url || '#', text: src.name }));
-    $('tree').append(el('div', { class: 'note', role: 'alert', text: e.message }),
-      src.format === 'sspc' ? el('div', { class: 'note', text: 'SSPC data are read straight from solar.sao.ru. The browser allows it only if the server sends the header Access-Control-Allow-Origin for /data/sspc/ (or if this site is served from solar.sao.ru). Meanwhile: download files from the server and open them with “this computer”.' }) : null);
+    const host = (() => { try { return new URL(src.url).host; } catch (x) { return 'the server'; } })(), path = (() => { try { return new URL(src.url).pathname; } catch (x) { return '/'; } })();
+    const why = /: HTTP \d+$/.test(e.message) ? `The server answered, but there is no archive at ${src.url} — check the address in data/config.json.`
+      : src.blocked
+      ? `This page is opened over https, and ${host} serves the archive over http only: browsers do not let an https page read http addresses (mixed content). It works when ${host} has https (and the header Access-Control-Allow-Origin for ${path}) or when the site itself is opened from ${host}.`
+      : `${host} must allow reading from this site: the header Access-Control-Allow-Origin for ${path} (or the site opened from ${host} itself).`;
+    $('tree').append(el('div', { class: 'note', role: 'alert', text: e.message }), el('div', { class: 'note', text: why + ' Meanwhile: download files from the server and open them with “this computer”.' }));
     return;
   }
   const a = st.arc;

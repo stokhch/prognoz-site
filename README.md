@@ -72,7 +72,7 @@ CI (`.github/workflows/checks.yml`) повторяет эти проверки �
 
 Источник выбирается списком над деревом (`assets/archive.js`, выбор запоминается в браузере):
 1. **site copy** — `data/ratan/`, копия на сайте с реальным сканом level2 (листинги в формате autoindex делает `tools/make_mirror_index.py`);
-2. `/data/ratan/` того же сервера, если сайт открыт с spbf.sao.ru, и адреса из `data/config.json` (`"archives": [{"name": …, "url": …}]`, level2 `*_out.fits`);
+2. **spbf.sao.ru — level2** — обработанный архив `http://spbf.sao.ru/data/level2/ГГГГ/ММ/*_out.fits`, и другие адреса из `data/config.json` (`"archives": [{"id": …, "name": …, "url": …}]`). Если сайт открыт с того же сервера, архив читается по пути на этом сервере и выбирается по умолчанию;
 3. **SSPC level1 с solar.sao.ru** — `"sspc": {"name": …, "url": …}` в `data/config.json`, по умолчанию `https://solar.sao.ru/data/sspc/sun/level1/` (на сервере `/data/obs/ratan-600/sspc/sun/level1/ГГГГ/ММ/*sun*.fits`, откуда их забирает `wg_rat`). Читается так же, как в sunview (`remote_catalog.py`): листинги autoindex, затем сам FITS. Если в корне нет каталогов `ГГГГ/`, но есть `level1/` или `sun/`, страница спускается в него сама. `"sspc": null` убирает источник;
 4. **this computer** — папка или файлы, выбранные кнопками «Folder…»/«Files…» или перетащенные на панель архива. Файлы читаются в браузере и никуда не отправляются; дерево `ГГГГ/ММ` строится по именам. Подходят и level2, и SSPC level1, в том числе `.fits.gz`.
 
@@ -89,7 +89,16 @@ CI (`.github/workflows/checks.yml`) повторяет эти проверки �
 
 (nginx: `add_header Access-Control-Allow-Origin * always;`). Без него страница показывает, что сервер не разрешает чтение, и предлагает открыть скачанные файлы через «this computer». Если сайт размещён на самом solar.sao.ru, CORS не нужен. Проверка без сервера: `tests/sspc.test.mjs` (чтение level1, имена файлов, локальные файлы).
 
-С GitHub Pages (https) браузер не даёт читать http-адрес, а Apache на prognoz не отдаёт заголовок CORS, поэтому level2 там читается из копии. Чтобы читать архив spbf напрямую с другого сайта, нужны https на spbf и тот же заголовок для `/data/ratan/`.
+**spbf.sao.ru и GitHub Pages.** Страница на https (а GitHub Pages всегда https) не может читать http-адреса: браузер блокирует такие запросы при любых настройках сервера (mixed content). Поэтому на stokhch.github.io источник spbf.sao.ru помечен «http: not from https»; при выборе страница объясняет причину и предлагает открыть скачанные файлы через «this computer». Чтобы архив level2 читался прямо с github.io, на spbf.sao.ru нужны https (например, сертификат Let's Encrypt) и заголовок для `/data/level2/`:
+
+```apache
+<Directory "/data/level2">            # каталог, который отдаётся как /data/level2/
+    Options +Indexes
+    Header set Access-Control-Allow-Origin "*"
+</Directory>
+```
+
+После этого в `data/config.json` поменяйте `http://` на `https://`. Другой путь — разместить сам сайт на spbf.sao.ru (тогда архив читается с того же сервера, и ни https, ни CORS не нужны).
 
 Ссылка на скан: `data.html#ГГГГ/ММ/<файл>_out.fits` для копии на сайте, `data.html#sspc:ГГГГ/ММ/<файл>.fits` для SSPC, `data.html#<id>:…` для других источников (у файлов с компьютера ссылки нет).
 
