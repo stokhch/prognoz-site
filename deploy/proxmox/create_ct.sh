@@ -4,8 +4,10 @@
 #   CTID=110 NAME=prognoz-new STORAGE=local-lvm BRIDGE=vmbr0 IP=dhcp bash create_ct.sh check
 #   CTID=110 ... bash create_ct.sh run
 # IP: "dhcp" or "192.168.88.130/24" (then also GW=192.168.88.1).
-# GH_TOKEN (optional): GitHub token with read access to stokhch/ratan-forecast; without it only the site is set up.
-# The token is passed to the container for the clone only and is not stored.
+# The forecast code (private repository stokhch/ratan-forecast) comes from one of:
+#   FC_SRC=/root/ratan-forecast.tar.gz  - an archive handed over by the developers (no GitHub access needed);
+#   GH_TOKEN=...                        - a GitHub token with read access (used for the clone only, not stored).
+# Without both only the site is set up.
 set -euo pipefail
 MODE=${1:-check}
 CTID=${CTID:-110}
@@ -27,7 +29,9 @@ TPL=$(pveam available --section system | awk '{print $2}' | grep -E '^ubuntu-24\
 
 echo "container : $CTID ($NAME), $CORES cpu, $MEM MB, ${DISK}G on $STORAGE, net $BRIDGE ip=$IP ${GW:+gw=$GW}"
 echo "template  : $TSTORE:vztmpl/$TPL"
-echo "forecast  : $([ -n "${GH_TOKEN:-}" ] && echo 'ratan-forecast + PostgreSQL' || echo 'site only (no GH_TOKEN)')"
+if [ -n "${FC_SRC:-}" ]; then [ -f "$FC_SRC" ] || { echo "FC_SRC $FC_SRC not found"; exit 1; }; echo "forecast  : ratan-forecast from $FC_SRC + PostgreSQL"
+elif [ -n "${GH_TOKEN:-}" ]; then echo "forecast  : ratan-forecast from GitHub + PostgreSQL"
+else echo "forecast  : site only (no FC_SRC or GH_TOKEN)"; fi
 if pct status "$CTID" >/dev/null 2>&1; then echo "CTID $CTID already exists: choose another CTID"; exit 1; fi
 pvesm status | awk 'NR>1{print "storage   : "$1" "$2" free "int($6/1048576)" GB"}'
 [ "$MODE" = run ] || { echo "check only; to create: bash create_ct.sh run"; exit 0; }
@@ -40,6 +44,8 @@ pct create "$CTID" "$TSTORE:vztmpl/$TPL" --hostname "$NAME" --unprivileged 1 --f
 pct start "$CTID"
 for i in $(seq 1 30); do pct exec "$CTID" -- getent hosts github.com >/dev/null 2>&1 && break; sleep 2; done
 pct push "$CTID" "$DIR/setup_ct.sh" /root/setup_ct.sh --perms 700
-pct exec "$CTID" -- env GH_TOKEN="${GH_TOKEN:-}" bash /root/setup_ct.sh
+FC_IN=""
+if [ -n "${FC_SRC:-}" ]; then pct push "$CTID" "$FC_SRC" /root/ratan-forecast.tar.gz; FC_IN=/root/ratan-forecast.tar.gz; fi
+pct exec "$CTID" -- env GH_TOKEN="${GH_TOKEN:-}" FC_SRC="$FC_IN" bash /root/setup_ct.sh
 ADDR=$(pct exec "$CTID" -- hostname -I | awk '{print $1}')
 echo "done: site http://$ADDR/   enter: pct enter $CTID"

@@ -6,7 +6,7 @@ One unprivileged LXC container, Ubuntu 24.04:
 | --- | --- |
 | site `prognoz-site`, served by nginx on port 80 | `/srv/prognoz-site/www` (built copy), git checkout in `/srv/prognoz-site/repo` |
 | update from GitHub every 15 min (RSS + cache busting, as the Pages workflow) | `prognoz-site-update.timer`, `/usr/local/bin/prognoz-site-update` |
-| forecast code `ratan-forecast` (only with `GH_TOKEN`) | `/opt/ratan-forecast`, venv `.venv`, command `ratan-forecast` |
+| forecast code `ratan-forecast` (with `GH_TOKEN` or an archive `FC_SRC`) | `/opt/ratan-forecast`, venv `.venv`, command `ratan-forecast` |
 | PostgreSQL 16, database and role `prognoz`, schema `sql/001_forecast.sql` | password in `/etc/prognoz/db.env` (root only) |
 
 The historical version (VM 100 `prognoz-fc5`) is not touched.
@@ -29,6 +29,11 @@ The historical version (VM 100 `prognoz-fc5`) is not touched.
    (fine-grained, Contents: read-only); the token is used for the clone only and is not stored:
    ```
    read -s GH_TOKEN; export GH_TOKEN; CTID=110 STORAGE=local-lvm bash create_ct.sh run
+   ```
+   Without GitHub access: the developers make an archive of the code (`bash make_bundle.sh` in a checkout of
+   ratan-forecast), you copy it to the Proxmox host (e.g. `/root/ratan-forecast-<commit>.tar.gz`) and run
+   ```
+   FC_SRC=/root/ratan-forecast-<commit>.tar.gz CTID=110 STORAGE=local-lvm bash create_ct.sh run
    ```
    Static address instead of DHCP: `IP=192.168.88.130/24 GW=192.168.88.1`.
 4. Open `http://<container address>/`. Enter the container: `pct enter 110`.

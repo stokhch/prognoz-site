@@ -1,6 +1,6 @@
 #!/bin/bash
 # setup_ct.sh - inside the container (Ubuntu 24.04): nginx with prognoz-site, update timer,
-# and, with GH_TOKEN, ratan-forecast in a venv + PostgreSQL 16 with the forecast schema.
+# and, with FC_SRC (archive of ratan-forecast) or GH_TOKEN, ratan-forecast in a venv + PostgreSQL 16 with the forecast schema.
 # Idempotent: can be run again (bash /root/setup_ct.sh) to repair or update.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -8,7 +8,7 @@ SITE_REPO=https://github.com/stokhch/prognoz-site.git
 FC_REPO=github.com/stokhch/ratan-forecast.git
 
 apt-get update -q
-apt-get install -y -q nginx git rsync python3 python3-venv ca-certificates >/dev/null
+apt-get install -y -q nginx git rsync python3 python3-venv ca-certificates unattended-upgrades >/dev/null   # security updates of Ubuntu daily
 
 # --- site: git checkout in /srv/prognoz-site/repo, built copy in /srv/prognoz-site/www ---
 install -d /srv/prognoz-site
@@ -70,10 +70,14 @@ WantedBy=timers.target
 U
 systemctl daemon-reload && systemctl enable -q --now prognoz-site-update.timer
 
-# --- forecast code + PostgreSQL (only with GH_TOKEN) ---
-if [ -n "${GH_TOKEN:-}" ]; then
+# --- forecast code + PostgreSQL (with FC_SRC or GH_TOKEN; again on re-runs once installed) ---
+if [ -n "${FC_SRC:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ -d /opt/ratan-forecast ]; then
   apt-get install -y -q postgresql postgresql-client >/dev/null
-  if [ ! -d /opt/ratan-forecast/.git ]; then
+  if [ -n "${FC_SRC:-}" ]; then
+    # archive made by make_bundle.sh: top folder ratan-forecast/; replaces the code, keeps .venv
+    install -d /opt/ratan-forecast
+    tar -xzf "$FC_SRC" -C /opt/ratan-forecast --strip-components=1
+  elif [ ! -d /opt/ratan-forecast/src ]; then
     git clone -q "https://x-access-token:${GH_TOKEN}@${FC_REPO}" /opt/ratan-forecast
     git -C /opt/ratan-forecast remote set-url origin "https://${FC_REPO}"   # do not keep the token
   fi
