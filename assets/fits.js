@@ -1,5 +1,6 @@
-// Minimal FITS reader for RATAN-600 level2 scans (*_out.fits): primary float array (n_chan, 2, n_x)
-// and the binary table extension 'Scan_params' (FREQ, TQSUN, ...). Mirrors ratan_forecast.level2.read_level2.
+// Minimal FITS reader for RATAN-600 scans: primary float array (n_chan, 2, n_x) and a binary table with
+// FREQ, TQSUN, ... — level2 *_out.fits ('Scan_params', planes I and V; mirrors ratan_forecast.level2.read_level2)
+// and SSPC level1 *sun*.fits from solar.sao.ru (planes R and L; IDL rat_read.pro).
 
 const BLOCK = 2880;
 
@@ -90,25 +91,47 @@ function obsTime(h) {
   return { date: d.slice(0, 10), time: t.slice(0, 8) };
 }
 
-// -> {obs:{date,time}, header, nChan, nX, data:Float32Array (chan, 2, x), freq[], tqsun[], crpix1, cdelt1, solarR, az}
-export function readLevel2(buf) {
+// -> {obs:{date,time}, header, nChan, nX, data:Float32Array (chan, 2, x), freq[], tqsun[], crpix1, cdelt1, solarR, az, pol}
+// opts.pol: 'IV' — planes are Stokes I and V (prognoz level2 *_out.fits, the default);
+//           'RL' — planes are right and left circular polarization (SSPC level1 from solar.sao.ru, IDL rat_read:
+//           "0 — right, 1 — left"); they are turned into I = (R + L) / 2, V = (R − L) / 2, so that R = I + V and
+//           L = I − V on the page, as for level2. Channels are sorted by frequency (rat_read does the same).
+export function readLevel2(buf, opts = {}) {
   let { h, pos } = readHeader(buf, 0);
-  if (h.NAXIS !== 3 || h.NAXIS2 !== 2) throw new Error('FITS: not a level2 scan (expected channels × 2 × points)');
+  if (h.NAXIS !== 3 || h.NAXIS2 !== 2) throw new Error('FITS: not a RATAN scan (expected channels × 2 × points)');
   const data = readImage(buf, pos, h);
   const head = h;
   pos += pad(dataBytes(h));
   let table = null;
   while (pos < buf.byteLength) {
     const x = readHeader(buf, pos);
-    if (String(x.h.EXTNAME || '').trim().toLowerCase() === 'scan_params') { table = readTable(buf, x.pos, x.h); break; }
+    const isTab = String(x.h.XTENSION || '').trim().toUpperCase() === 'BINTABLE';
+    if (isTab) {
+      const t = readTable(buf, x.pos, x.h);
+      // level2: EXTNAME 'Scan_params'; SSPC level1: the first binary table with FREQ (TQSUN, THETA, KFLUX)
+      if (t.freq && (String(x.h.EXTNAME || '').trim().toLowerCase() === 'scan_params' || !table)) table = t;
+      if (String(x.h.EXTNAME || '').trim().toLowerCase() === 'scan_params') break;
+    }
     pos = x.pos + pad(dataBytes(x.h));
   }
-  if (!table || !table.freq) throw new Error('FITS: no Scan_params table');
+  if (!table || !table.freq) throw new Error('FITS: no table with FREQ (Scan_params)');
   const nChan = head.NAXIS3, nX = head.NAXIS1;
-  if (table.freq.length !== nChan) throw new Error('FITS: Scan_params rows ' + table.freq.length + ', channels ' + nChan);
+  if (table.freq.length !== nChan) throw new Error('FITS: table rows ' + table.freq.length + ', channels ' + nChan);
+  let freq = table.freq.map(Number), tqsun = (table.tqsun || table.freq.map(() => 0)).map(Number), out = data;
+  const pol = opts.pol === 'RL' ? 'RL' : 'IV';
+  const order = freq.map((_, i) => i).sort((a, b) => freq[a] - freq[b]);
+  if (pol === 'RL' || order.some((v, i) => v !== i)) {
+    out = new Float32Array(data.length);
+    order.forEach((src, dst) => {
+      const a = data.subarray((src * 2) * nX, (src * 2 + 1) * nX), b = data.subarray((src * 2 + 1) * nX, (src * 2 + 2) * nX);
+      const o0 = (dst * 2) * nX, o1 = (dst * 2 + 1) * nX;
+      if (pol === 'RL') for (let x = 0; x < nX; x++) { out[o0 + x] = (a[x] + b[x]) / 2; out[o1 + x] = (a[x] - b[x]) / 2; }
+      else { out.set(a, o0); out.set(b, o1); }
+    });
+    freq = order.map(i => freq[i]); tqsun = order.map(i => tqsun[i]);
+  }
   return {
-    obs: obsTime(head), header: head, nChan, nX, data,
-    freq: table.freq.map(Number), tqsun: (table.tqsun || table.freq.map(() => 0)).map(Number),
+    obs: obsTime(head), header: head, nChan, nX, data: out, freq, tqsun, pol,
     crpix1: head.CRPIX1, cdelt1: head.CDELT1, solarR: head.SOLAR_R, az: head.AZIMUTH || 0
   };
 }

@@ -54,6 +54,9 @@ c = load("data/config.json")
 if c:
     if c.get("prefer") not in ("local", "remote"):
         err("data/config.json: 'prefer' must be 'local' or 'remote'")
+    sp = c.get("sspc")
+    if sp is not None and not (isinstance(sp, dict) and str(sp.get("url", "")).endswith("/")):
+        err(f"data/config.json: 'sspc' must be null or {{name, url}} with url ending in '/': {sp}")
     for a in c.get("archives", []):
         if not str(a.get("url", "")).endswith("/"):
             err(f"data/config.json: archive url must end with '/': {a}")

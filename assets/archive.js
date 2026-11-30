@@ -1,6 +1,13 @@
-// Reading the RATAN-600 archive tree over HTTP from Apache autoindex pages, the way sunview does it
-// (remote_catalog.py): collect <a href>, drop the parent, sort links, other levels and other hosts; a name
-// ending with '/' is a directory. Listings are cached in sessionStorage for a few minutes.
+// Archive sources for the data page. Three kinds, one interface:
+//   http  — an Apache autoindex tree read over HTTP, the way sunview does it (remote_catalog.py): collect
+//           <a href>, drop the parent, sort links, other levels and other hosts; a name ending with '/' is a
+//           directory. Listings are cached in sessionStorage for a few minutes.
+//   local — files on this computer (a folder or several files picked in the browser); nothing is uploaded,
+//           the tree is built from the file names (YYYY/MM/<file>).
+// Formats: 'level2' — prognoz level2 scans *_out.fits (planes I, V); 'sspc' — SSPC level1 *sun*.fits from
+// solar.sao.ru (planes R, L, as IDL rat_read.pro and sunview reader_fits._read_sspc_format).
+//
+// source: {id, name, kind, format, url?, list(rel) -> {dirs, files}, href(rel), read(rel) -> ArrayBuffer}
 
 const TTL_MS = 5 * 60 * 1000;
 
@@ -16,13 +23,16 @@ export function normalizeHref(href, baseUrl, currentUrl) {
   return decodeURIComponent(rel);
 }
 
+// one directory level of an autoindex page; a failed request of another site is most often CORS
 export async function listLevel(baseUrl, url) {
   const key = 'ls:' + url;
   try {
     const c = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (c && Date.now() - c.t < TTL_MS) return c.v;
   } catch (e) { /* storage may be unavailable */ }
-  const r = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(8000) });
+  let r;
+  try { r = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(10000) }); }
+  catch (e) { throw new Error(netHint(url, e)); }
   if (!r.ok) throw new Error(url + ': HTTP ' + r.status);
   const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
   const dirs = new Set(), files = new Set();
@@ -36,34 +46,118 @@ export async function listLevel(baseUrl, url) {
   return v;
 }
 
-// 20261106_115716_sun0_out.fits -> {day: '2026-11-06', time: '11:57:16', tag: 'sun0'} (time as in the name: local)
-export function parseName(name) {
-  const m = name.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_([^_]+)_out\.fits$/i);
-  return m ? { day: `${m[1]}-${m[2]}-${m[3]}`, time: `${m[4]}:${m[5]}:${m[6]}`, tag: m[7] } : null;
+function netHint(url, e) {
+  if (e && e.name === 'TimeoutError') return url + ': no answer in 10 s';
+  let other = false;
+  try { other = new URL(url).origin !== location.origin; } catch (x) { /* relative */ }
+  if (other && location.protocol === 'https:' && url.startsWith('http:')) return url + ': blocked — an http address cannot be read from an https page';
+  return url + (other ? ': the server does not allow reading from this site (CORS header Access-Control-Allow-Origin is missing) or is unreachable' : ': ' + (e.message || e));
 }
 
-// Archive sources, tried in order: the server itself (when the site is served from it), the list in
-// data/config.json ("archives": [{name, url}], e.g. an https address on solar.sao.ru), and the copy shipped
-// with the site. A remote archive needs Apache autoindex and, for another site, https and CORS.
+// Scan file names:
+//   20261106_115716_sun0_out.fits      level2 (prognoz), local time in the name
+//   20261106_115716_sun+24.fits        SSPC level1
+//   2026-11-06_115716_sun+24.fits      SSPC level1, sunview style
+// (optionally .gz) -> {day, time, tag, level}
+export function parseName(name) {
+  const m = String(name).match(/^(\d{4})-?(\d{2})-?(\d{2})_(\d{2})(\d{2})(\d{2})_([A-Za-z]+[+-]?\d+(?:\.\d+)?|[A-Za-z]+)(_out)?\.fits(\.gz)?$/i);
+  if (!m) return null;
+  return { day: `${m[1]}-${m[2]}-${m[3]}`, time: `${m[4]}:${m[5]}:${m[6]}`, tag: m[7], level: m[8] ? 'level2' : 'level1', gz: !!m[9] };
+}
+
+// which files of a listing belong to a source format
+export function isScan(name, format) {
+  const p = parseName(name);
+  if (!p) return false;
+  return format === 'sspc' ? p.level === 'level1' && /^sun/i.test(p.tag) : p.level === 'level2';
+}
+
+async function fetchBytes(url) {
+  let r;
+  try { r = await fetch(url, { signal: AbortSignal.timeout(90000) }); }
+  catch (e) { throw new Error(netHint(url, e)); }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.arrayBuffer();
+}
+
+// gzip-compressed FITS (*.fits.gz) are unpacked in the browser
+export async function gunzipIfNeeded(buf) {
+  const b = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+  if (b[0] !== 0x1f || b[1] !== 0x8b) return buf;
+  if (typeof DecompressionStream === 'undefined') throw new Error('this browser cannot unpack .gz');
+  const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(s).arrayBuffer();
+}
+
+export function httpSource({ id, name, url, format }) {
+  const base = url.endsWith('/') ? url : url + '/';
+  const src = {
+    id, name, kind: 'http', format, url: base,
+    list: rel => listLevel(src.url, src.url + rel),
+    href: rel => src.url + rel,
+    read: async rel => gunzipIfNeeded(await fetchBytes(src.url + rel)),
+  };
+  return src;
+}
+
+// files picked on this computer -> a YYYY/MM/<name> tree; files with other names are skipped
+export function localSource(fileList) {
+  const files = new Map();
+  let skipped = 0;
+  for (const f of fileList) {
+    const p = parseName(f.name);
+    if (!p) { skipped++; continue; }
+    files.set(p.day.slice(0, 4) + '/' + p.day.slice(5, 7) + '/' + f.name, f);
+  }
+  const level1 = [...files.keys()].filter(k => parseName(k.split('/').pop()).level === 'level1').length;
+  const src = {
+    id: 'disk', name: 'this computer (' + files.size + ' file' + (files.size === 1 ? '' : 's') + ')', kind: 'local',
+    format: 'any', skipped, level1, files,
+    list: async rel => {
+      const depth = rel.split('/').filter(Boolean).length, dirs = new Set(), out = [];
+      for (const k of files.keys()) {
+        if (!k.startsWith(rel)) continue;
+        const rest = k.slice(rel.length).split('/');
+        if (rest.length > 1) dirs.add(rest[0] + '/'); else if (depth === 2) out.push(rest[0]);
+      }
+      return { dirs: [...dirs].sort(), files: out.sort() };
+    },
+    href: rel => (files.has(rel) ? URL.createObjectURL(files.get(rel)) : '#'),
+    read: async rel => {
+      const f = files.get(rel);
+      if (!f) throw new Error('file not found: ' + rel);
+      return gunzipIfNeeded(await f.arrayBuffer());
+    },
+  };
+  return src;
+}
+
+// Sources offered on the data page, in this order: the copy shipped with the site, the server itself when
+// the site is served from spbf.sao.ru, data/config.json "archives" (level2) and "sspc" (SSPC level1 on
+// solar.sao.ru, read like sunview). A remote archive needs Apache autoindex and, for another site, https
+// and CORS.
+export const SSPC_DEFAULT = 'https://solar.sao.ru/data/sspc/sun/level1/';
+
 export async function sources() {
-  const local = { name: 'site copy (real scan 06.11.2026)', url: new URL('data/ratan/', location.href).href };
   let cfg = {};
   try { const r = await fetch('data/config.json', { cache: 'no-cache' }); if (r.ok) cfg = await r.json(); } catch (e) { /* no config */ }
-  const remote = [];
-  if (location.hostname === 'spbf.sao.ru') remote.push({ name: 'spbf.sao.ru', url: location.origin + '/data/ratan/' });
-  for (const a of cfg.archives || []) if (a && a.url) remote.push({ name: a.name || a.url, url: a.url.endsWith('/') ? a.url : a.url + '/' });
-  // while the real archive is not reachable from the browser, the copy shipped with the site goes first
-  return cfg.prefer === 'remote' ? [...remote, local] : [local, ...remote];
+  const out = [httpSource({ id: 'copy', name: 'site copy (real scan 06.11.2026)', url: new URL('data/ratan/', location.href).href, format: 'level2' })];
+  if (location.hostname === 'spbf.sao.ru') out.push(httpSource({ id: 'spbf', name: 'spbf.sao.ru', url: location.origin + '/data/ratan/', format: 'level2' }));
+  (cfg.archives || []).forEach((a, i) => { if (a && a.url) out.push(httpSource({ id: 'arc' + i, name: a.name || a.url, url: a.url, format: 'level2' })); });
+  const s = cfg.sspc === undefined ? { name: 'solar.sao.ru — SSPC level1', url: SSPC_DEFAULT } : cfg.sspc;
+  if (s && s.url) out.push(httpSource({ id: 'sspc', name: s.name || s.url, url: s.url, format: 'sspc' }));
+  return out;
 }
 
-export async function openArchive() {
-  const errors = [];
-  for (const s of await sources()) {
-    try {
-      const top = await listLevel(s.url, s.url);
-      if (top.dirs.length || top.files.length) return { ...s, top, errors };
-      errors.push(s.url + ': empty listing');
-    } catch (e) { errors.push(s.url + ': ' + (e.message || e)); }
+// Open a source: read the top level; if it has no year directories but one "level1/" (or "sun/") step
+// on the way, go down to it, so both .../sspc/sun/ and .../sspc/sun/level1/ work.
+export async function openSource(src) {
+  let top = await src.list('');
+  for (let i = 0; i < 2 && src.kind === 'http' && !top.dirs.some(d => /^\d{4}\/$/.test(d)); i++) {
+    const step = top.dirs.find(d => /^(level1|sun)\/$/i.test(d));
+    if (!step) break;
+    src.url += step;
+    top = await src.list('');
   }
-  throw new Error('archive unavailable — ' + errors.join('; '));
+  return { ...src, top };
 }

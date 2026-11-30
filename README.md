@@ -70,16 +70,28 @@ CI (`.github/workflows/checks.yml`) повторяет эти проверки �
 
 `data.html` читает дерево каталогов архива level2 по HTTP, как sunview (`remote_catalog.py`): берёт страницы Apache autoindex (`/data/ratan/ГГГГ/ММ/`), собирает ссылки `<a href>` и отбрасывает родительский каталог, ссылки сортировки и чужие адреса; имя с `/` — каталог. Листинги кэшируются в `sessionStorage` на 5 минут (кнопка «Обновить» сбрасывает кэш). Выбранный `*_out.fits` читается прямо в браузере (`assets/fits.js`), картинка скана рисуется на canvas портом `ratan_forecast/scanplot.py` (`assets/scanplot.js`: то же окно, масштабы, цвета и стили линий; подписи — шрифтом браузера, а не Hershey).
 
-Источники перебираются по порядку (`assets/archive.js`):
-1. `/data/ratan/` того же сервера, если сайт открыт с spbf.sao.ru;
-2. `data/ratan/` — копия на сайте с реальным сканом (листинги в формате autoindex делает `tools/make_mirror_index.py`); пока архив из браузера недоступен, она идёт первой (`"prefer": "local"` в `data/config.json`);
-3. адреса из `data/config.json` (`"archives": [{"name": …, "url": …}]`), сейчас `http://spbf.sao.ru/data/ratan/`. Когда архив станет доступен по https с CORS, поставьте `"prefer": "remote"`.
+Источник выбирается списком над деревом (`assets/archive.js`, выбор запоминается в браузере):
+1. **site copy** — `data/ratan/`, копия на сайте с реальным сканом level2 (листинги в формате autoindex делает `tools/make_mirror_index.py`);
+2. `/data/ratan/` того же сервера, если сайт открыт с spbf.sao.ru, и адреса из `data/config.json` (`"archives": [{"name": …, "url": …}]`, level2 `*_out.fits`);
+3. **SSPC level1 с solar.sao.ru** — `"sspc": {"name": …, "url": …}` в `data/config.json`, по умолчанию `https://solar.sao.ru/data/sspc/sun/level1/` (на сервере `/data/obs/ratan-600/sspc/sun/level1/ГГГГ/ММ/*sun*.fits`, откуда их забирает `wg_rat`). Читается так же, как в sunview (`remote_catalog.py`): листинги autoindex, затем сам FITS. Если в корне нет каталогов `ГГГГ/`, но есть `level1/` или `sun/`, страница спускается в него сама. `"sspc": null` убирает источник;
+4. **this computer** — папка или файлы, выбранные кнопками «Folder…»/«Files…» или перетащенные на панель архива. Файлы читаются в браузере и никуда не отправляются; дерево `ГГГГ/ММ` строится по именам. Подходят и level2, и SSPC level1, в том числе `.fits.gz`.
 
-Чтобы читать архив с хранилища через solar.sao.ru, добавьте в `data/config.json` первым элементом его https-адрес (каталог, внутри которого `ГГГГ/ММ/…_out.fits`), например `{"name": "solar.sao.ru", "url": "https://solar.sao.ru/data/<каталог level2>/"}`. На стороне solar для этого каталога нужны: листинг каталогов (Apache `Options +Indexes` или nginx `autoindex on`) и заголовок CORS (`Access-Control-Allow-Origin: https://stokhch.github.io` или `*`; Apache — `Header set …` с mod_headers, nginx — `add_header … always`).
+Форматы (`assets/fits.js`, `readLevel2`): куб `(каналы, 2, отсчёты)` и бинарная таблица с `FREQ`, `TQSUN`. В level2 `*_out.fits` плоскости — I и V (таблица `Scan_params`). В SSPC level1 (`ГГГГММДД_ччммсс_sun±AZ.fits`, а также `ГГГГ-ММ-ДД_ччммсс_sun±AZ.fits`, как в sunview) плоскости — правая и левая поляризация (IDL `rat_read.pro`: «0 — правая круговая, 1 — левая»), таблица без имени; страница переводит их в I = (R + L)/2, V = (R − L)/2, так что R = I + V и L = I − V, как для level2, и сортирует каналы по частоте. В дереве level1 помечены «L1», level2 — «LT» (местное время в имени). Level1 — это сырые сканы до обработки (фон, калибровка, плохие каналы — шаги level1 → level2 ещё не перенесены), поэтому они шумнее.
 
-С GitHub Pages (https) браузер не даёт читать http-адрес, а Apache на prognoz не отдаёт заголовок CORS, поэтому там работает копия. Чтобы читать архив spbf напрямую с другого сайта, нужны https на spbf и `Header set Access-Control-Allow-Origin "*"` для `/data/ratan/`; проще всего разместить сайт на самом spbf.sao.ru.
+**Что нужно на solar.sao.ru.** Браузер даёт странице с другого сайта читать файлы только при заголовке CORS. Для `/data/sspc/` нужны листинг каталогов (Apache `Options +Indexes` или nginx `autoindex on`) и заголовок:
 
-Ссылка на скан: `data.html#ГГГГ/ММ/<файл>_out.fits`.
+```apache
+<Directory "/data/obs/ratan-600/sspc">
+    Options +Indexes
+    Header set Access-Control-Allow-Origin "*"
+</Directory>
+```
+
+(nginx: `add_header Access-Control-Allow-Origin * always;`). Без него страница показывает, что сервер не разрешает чтение, и предлагает открыть скачанные файлы через «this computer». Если сайт размещён на самом solar.sao.ru, CORS не нужен. Проверка без сервера: `tests/sspc.test.mjs` (чтение level1, имена файлов, локальные файлы).
+
+С GitHub Pages (https) браузер не даёт читать http-адрес, а Apache на prognoz не отдаёт заголовок CORS, поэтому level2 там читается из копии. Чтобы читать архив spbf напрямую с другого сайта, нужны https на spbf и тот же заголовок для `/data/ratan/`.
+
+Ссылка на скан: `data.html#ГГГГ/ММ/<файл>_out.fits` для копии на сайте, `data.html#sspc:ГГГГ/ММ/<файл>.fits` для SSPC, `data.html#<id>:…` для других источников (у файлов с компьютера ссылки нет).
 
 ## Данные наблюдений
 
