@@ -147,12 +147,23 @@ export function series(s, c, p, g, method) {
   return y.map((v, k) => v - q[k]);
 }
 
+// ---------- fit to the screen height ----------
+// Room the main plot may take: the window height minus the plot box padding, so the whole picture is
+// on screen at once. The same number is used by CSS (fitStyle) and by the pages (maxPlotHeight).
+export const FIT_GAP = 56;
+export const maxPlotHeight = () => Math.max(240, Math.round((window.innerHeight || 800) - FIT_GAP));
+// width:100% as before, but never wider than keeps a W x H picture within the screen height
+export function fitStyle(W, H) {
+  const k = (W / H).toFixed(4);
+  return `width:100%;height:auto;display:block;margin:0 auto;max-width:calc((100vh - ${FIT_GAP}px) * ${k});max-width:calc((100dvh - ${FIT_GAP}px) * ${k})`;
+}
+
 // ---------- canvas helpers ----------
 function axesCanvas(W, H, pad) {
   const cv = document.createElement('canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   cv.width = W * dpr; cv.height = H * dpr;
-  cv.style.width = '100%'; cv.style.height = 'auto'; cv.style.display = 'block';
+  cv.style.cssText = fitStyle(W, H);
   const g = cv.getContext('2d');
   g.scale(dpr, dpr);
   g.fillStyle = TH.bg; g.fillRect(0, 0, W, H);
@@ -191,7 +202,8 @@ function finiteRange(rows) {
 // ---------- 2D views ----------
 // rows: channels (low freq at bottom), columns: x. kind: 'map' | 'contour'
 export function map2d(x, freqs, rows, kind, label, onPick, yAxis = 'frequency, GHz', guides = [], size = 0) {
-  const W = size || 900, H = size || 460, pad = { l: 64, r: 70, t: 20, b: 40 };
+  // size: one number (square) or [width, height]
+  const [W, H] = Array.isArray(size) ? size : [size || 900, size || 460], pad = { l: 64, r: 70, t: 20, b: 40 };
   const A = axesCanvas(W, H, pad), g = A.g;
   const [lo, hi] = finiteRange(rows);
   const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b, nr = rows.length, nc = x.length;
@@ -260,7 +272,7 @@ function fmt(v) { return Math.abs(v) >= 1000 ? Math.round(v).toString() : v.toPr
 
 // pseudo-3D "waterfall": curves from back (high freq) to front, each hiding what is behind it
 export function waterfall(x, freqs, rows, label, guides = [], size = 0) {
-  const W = size || 900, H = size || 520, pad = { l: 40, r: 30, t: 20, b: 40 };
+  const [W, H] = Array.isArray(size) ? size : [size || 900, size || 520], pad = { l: 40, r: 30, t: 20, b: 40 };
   const A = axesCanvas(W, H, pad), g = A.g;
   const n = rows.length, [lo, hi] = finiteRange(rows);
   // depth offsets and curve height scale with the canvas (old fixed 900x520 layout kept for the default size)
@@ -399,14 +411,16 @@ export function chart(series, opts = {}) {
   const xs = series.flatMap(s => s.x), x0 = opts.xr ? opts.xr[0] : Math.min(...xs), x1 = opts.xr ? opts.xr[1] : Math.max(...xs);
   // a background Sun image only makes the plot taller (to fit the disk); the data range of Y is not touched
   const kxBg = (W - P.l - P.r) / (x1 - x0);
-  const H = opts.bg ? Math.max(opts.height || 380, Math.min(1400, 2.15 * opts.bg.R * kxBg + P.t + P.b)) : (opts.height || 380);
+  const H0 = opts.bg ? Math.max(opts.height || 380, Math.min(1400, 2.15 * opts.bg.R * kxBg + P.t + P.b)) : (opts.height || 380);
+  // maxHeight: the plot must fit the screen height (data page); width stays as asked
+  const H = opts.maxHeight ? Math.min(H0, Math.max(200, opts.maxHeight)) : H0;
   const [y0, y1] = opts.yr || percentileRange(series.filter(s => s.axis !== 2).map(s => s.y), 0, 100);
   const [v0, v1] = opts.y2 ? (opts.y2.yr || percentileRange(series.filter(s => s.axis === 2).map(s => s.y), 0, 100)) : [0, 1];
   const tx = v => opts.logX ? Math.log10(v) : v;
   const X = v => P.l + (tx(v) - tx(x0)) / (tx(x1) - tx(x0)) * (W - P.l - P.r);
   const Y = v => H - P.b - (v - y0) / (y1 - y0) * (H - P.t - P.b);
   const Y2 = v => H - P.b - (v - v0) / (v1 - v0) * (H - P.t - P.b);
-  const svg = se('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': (opts.yLabel || '') + ' vs ' + (opts.xLabel || ''), style: 'width:100%;height:auto;display:block;touch-action:pan-y' });
+  const svg = se('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': (opts.yLabel || '') + ' vs ' + (opts.xLabel || ''), style: fitStyle(W, H) + ';touch-action:pan-y' });
   const clip = 'c' + Math.random().toString(36).slice(2);
   svg.append(se('rect', { x: 0, y: 0, width: W, height: H, fill: TH.bg }));
   const d = se('defs', {}); const cp = se('clipPath', { id: clip }); cp.append(se('rect', { x: P.l, y: P.t, width: W - P.l - P.r, height: H - P.t - P.b })); d.append(cp); svg.append(d);
@@ -597,7 +611,7 @@ export function sunOverlay(s, opts, done) {
   const M = { l: hasShared ? 92 : 20, r: hasOwn ? 92 : 20, t: 12, b: 64 }, TW = S + M.l + M.r, THt = S + M.t + M.b;
   const cv = document.createElement('canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  cv.width = TW * dpr; cv.height = THt * dpr; cv.style.cssText = 'width:100%;height:auto;display:block;margin:0 auto';
+  cv.width = TW * dpr; cv.height = THt * dpr; cv.style.cssText = fitStyle(TW, THt);
   const g = cv.getContext('2d'); g.scale(dpr, dpr);
   const P = s.header.SOLAR_P || 0, q = transitAngle(s), turn = P + q + (opts.rot || 0);
   const sgn = opts.flip ? -1 : 1, R = s.solarR, tq = Math.tan(q * Math.PI / 180);
