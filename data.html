@@ -173,7 +173,7 @@
         <ul>
           <li><b>Archive</b> (left): years → months → level2 scans <code>YYYYMMDD_hhmmss_sunAZ_out.fits</code>, local time in the name (LT = UT+3). The link button copies a link to the open scan.</li>
           <li><b>Scans</b> modes: <b>Forecast</b> — the picture of the forecast page; <b>Scan</b> — one channel (arrows step channels, ✕ removes it); <b>Overlay</b> — channels on one scale, blue = low, orange = high frequency; <b>Stacked</b> — each channel on its own scale; <b>Grid</b> — a small plot per channel; <b>Map</b>, <b>Contours</b> — frequency × position; <b>3D</b> — channels in depth, high frequencies in front.</li>
-          <li><b>Stokes</b>: I, V, R = I+V, L = I−V, p = V/I, and the pairs I+V (V on the right axis) and R+L. <b>X range</b>: disk, ±2 R☉, whole record; drag on a chart to zoom, ⟲ resets. <b>Y</b>: full range or robust (0.5–99.5% on the disk).</li>
+          <li><b>Stokes</b>: I, V, R = I+V, L = I−V, p = V/I, and the pairs I+V (V on the right axis) and R+L. <b>X range</b>: disk, ±2 R☉, whole record; drag on a chart or turn the mouse wheel over it to zoom (Shift+wheel moves along X), ⟲ resets. <b>Y</b>: full range or robust (0.5–99.5% on the disk).</li>
           <li><b>Channels</b>: pick channels, remove bad ones (kept per file in the browser; “auto” = dropped on reading, I &gt; 10× median). <b>Noisy ◀ ▶</b> (key N) walks working channels from the noisiest down; dead and broken ones are skipped.</li>
           <li><b>Quiet Sun</b> (under the chart): show the template dashed or subtract it. Methods: disk model fitted to the lower envelope (default), touching from below, TQSUN level, running envelope, median filter. In Scan mode the residual “scan − template” is drawn below.</li>
           <li><b>Analysis</b> (under the chart): point spectrum (I, V at the chosen position, peak shift within ¼ beam), adjacent-channel difference, Gauss fit of local sources (position, amplitude, size, polarization; B₀ = √(B² − θ²)), Fourier and wavelet spectra, all azimuths of the day.</li>
@@ -416,6 +416,7 @@ const DH = () => Math.round(CW() / ASPECT);
 // narrower (and centred), not flatter; other plots only get lower
 const chart = (series, opts = {}) => {
   const H = fitH();
+  if (opts.onZoom === zoom && st.tab !== 'grid') opts = { ...opts, onWheel: wheelZoom };
   if (opts.aspect && opts.height > H) return V.chart(series, { ...opts, width: Math.max(320, Math.round(H * ASPECT)), height: H, pxWidth: true });
   return V.chart(series, { maxHeight: H, ...opts, pxWidth: !!opts.aspect });
 };
@@ -522,6 +523,27 @@ function helio() {
 function colorOf(c) { const f = st.level2.freq; return V.freqColor(f[c], f[0], f[f.length - 1]); }
 const pick = x => { st.pos = Math.round(x); if (st.sunOn && ['single', 'group', 'vertical', 'grid'].includes(st.tab)) draw(); else if (st.tab !== 'point') selectTab('point'); else draw(); };
 const zoom = (a, b) => { st.zoom = [a, b]; draw(); };
+// Mouse wheel on a plot: zoom X around the cursor (wheel up — in, down — out), Shift+wheel — pan.
+// Limits: the whole X window of the current range (disk / ±2R / all) and 8 grid steps; zooming out to the
+// whole window resets the zoom. Redraws at most once a frame.
+let wheelFrame = 0;
+function wheelZoom({ x, frac, pan, delta }) {
+  const g = V.grid(st.level2, st.range, 900), lo = g.x[0], hi = g.x[g.x.length - 1], full = hi - lo;
+  const [a, b] = st.zoom || [lo, hi], span = b - a;
+  let na, nb;
+  if (pan) {
+    const d = Math.max(-0.5, Math.min(0.5, delta / 800)) * span;
+    na = Math.min(Math.max(a + d, lo), hi - span); nb = na + span;
+  } else {
+    const k = Math.exp(Math.max(-0.5, Math.min(0.5, delta * 0.0015)));     // ~ ×1.16 per wheel notch
+    const ns = Math.min(full, Math.max(8 * Math.abs(g.x[1] - g.x[0]), span * k));
+    na = x - frac * ns; nb = na + ns;
+    if (na < lo) { nb += lo - na; na = lo; }
+    if (nb > hi) { na -= nb - hi; nb = hi; na = Math.max(na, lo); }
+  }
+  st.zoom = nb - na >= full * 0.999 ? null : [na, nb];
+  if (!wheelFrame) wheelFrame = requestAnimationFrame(() => { wheelFrame = 0; drawMain(); });
+}
 
 function draw() { drawMain(); drawGoes(); drawDb(); }
 function drawMain() {

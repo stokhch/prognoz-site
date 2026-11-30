@@ -406,7 +406,8 @@ export function percentileRange(arrs, lo = 0.5, hi = 99.5) {
 }
 
 // series: [{x, y, color, dash, width, name}]; opts: {height, xLabel, yLabel, yr, guides:[{x,label}], labels:[{y,text,color}],
-//   onClick(x), onZoom(x0,x1), mark: x, yTicks: true, logX, maxHeight, pxWidth (no wider than width px)}
+//   onClick(x), onZoom(x0,x1), mark: x, yTicks: true, logX, maxHeight, pxWidth (no wider than width px),
+//   onWheel({x, frac, pan, delta}) — mouse wheel over the plot area}
 export function chart(series, opts = {}) {
   const W = opts.width || 900, P = { l: 66, r: opts.y2 ? 62 : 16, t: 14, b: 40 };
   const xs = series.flatMap(s => s.x), x0 = opts.xr ? opts.xr[0] : Math.min(...xs), x1 = opts.xr ? opts.xr[1] : Math.max(...xs);
@@ -476,6 +477,15 @@ export function chart(series, opts = {}) {
       if (Math.abs(p - a) > 8 && opts.onZoom) opts.onZoom(inv(Math.min(a, p)), inv(Math.max(a, p)));
       else if (opts.onClick && p >= P.l && p <= W - P.r) opts.onClick(inv(p));
     });
+    // mouse wheel over the plot area: zoom X around the cursor; Shift+wheel or a horizontal wheel: pan
+    if (opts.onWheel) svg.addEventListener('wheel', e => {
+      const p = toSvg(e);
+      if (p < P.l || p > W - P.r) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;     // lines / pages -> pixels
+      const pan = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      opts.onWheel({ x: inv(p), frac: (p - P.l) / (W - P.l - P.r), pan, delta: (pan ? (e.deltaX || e.deltaY) : e.deltaY) * unit });
+    }, { passive: false });
   }
   if (bgCanvas) {
     svg.style.position = 'relative';
