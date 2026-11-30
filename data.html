@@ -401,8 +401,27 @@ function G(maxN = 900) {
 // chart width in viewBox units: narrower when the Sun picture stands beside the plot, so labels stay readable
 // Chart width in px = real width of the plot box, so text keeps its size; with the Sun disk beside it, a fixed share.
 const CW = () => Math.max(600, Math.round($('plot').clientWidth - 24));
-let lastW = 0;
-window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(() => { const w = $('plot').clientWidth; if (Math.abs(w - lastW) > 20 && st.level2) { lastW = w; draw(); } }, 250); });
+// Every chart fits the screen: from the top of the plot box (page scrolled to the top) to the bottom of the
+// window, so the whole plot is seen without scrolling; a tall picture gets lower, its width stays.
+// On a short screen (phone, toolbar taking most of it) — at least the whole window height minus the box padding.
+const fitH = () => {
+  const top = $('plot').getBoundingClientRect().top + window.scrollY;
+  const below = Math.round(window.innerHeight - top - 26 - 12);      // box padding and border, a small margin
+  return below >= 240 ? below : V.maxPlotHeight();
+};
+// default aspect ratio of the main plot = the large forecast picture sunsao1.jpg (663 x 450)
+const ASPECT = 663 / 450;
+const DH = () => Math.round(CW() / ASPECT);
+// a plot drawn at the default aspect stays at that aspect: when it is too tall for the screen it gets
+// narrower (and centred), not flatter; other plots only get lower
+const chart = (series, opts = {}) => {
+  const H = fitH();
+  if (opts.aspect && opts.height > H) return V.chart(series, { ...opts, width: Math.max(320, Math.round(H * ASPECT)), height: H, pxWidth: true });
+  return V.chart(series, { maxHeight: H, ...opts, pxWidth: !!opts.aspect });
+};
+const fitSize = () => { const h = Math.min(DH(), fitH()); return [Math.max(320, Math.round(h * ASPECT)), h]; };
+let lastW = 0, lastH = window.innerHeight;   // height: only big changes (a phone's address bar moves ~60 px while scrolling)
+window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(() => { const w = $('plot').clientWidth, h = window.innerHeight; if ((Math.abs(w - lastW) > 20 || Math.abs(h - lastH) > 100) && st.level2) { lastW = w; lastH = h; draw(); } }, 250); });
 const qsSub = () => st.qsMode === 'sub' ? st.qsMethod : 'none';
 // a pair of Stokes parameters (I+V, R+L) or a single one; views without pair support use the first
 const comps = () => st.param === 'IV' ? ['I', 'V'] : st.param === 'RL' ? ['R', 'L'] : [st.param];
@@ -454,7 +473,7 @@ function drawGoes() {
   let peak = 0, at = 0; for (const p of g.long) if (p[1] > peak) { peak = p[1]; at = p[0]; }
   const near = g.long.reduce((b, p) => Math.abs(p[0] / 60 - tScan) < Math.abs(b[0] / 60 - tScan) ? p : b, g.long[0]);
   const labels = ['A', 'B', 'C', 'M', 'X'].map((k, i) => ({ y: -8 + i, text: k, color: TH_LABEL() }));
-  const ch = V.chart(series, { xLabel: 'UT, hours', yLabel: 'log flux, W/m²', yr: [-9, -3], xr: [0, 24], labels, mark: tScan, width: CW(), height: Math.max(200, Math.round(0.22 * CW())) });
+  const ch = chart(series, { xLabel: 'UT, hours', yLabel: 'log flux, W/m²', yr: [-9, -3], xr: [0, 24], labels, mark: tScan, width: CW(), height: Math.max(200, Math.round(0.22 * CW())) });
   box.replaceChildren(head(`at the scan ${sc.obs.time.slice(0, 5)} UT: ${flareClass(near[1])} · day maximum ${flareClass(peak)} at ${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')} UT`, g.source), ch, el('div', { class: 'goes-leg' }, ...series.map(x => el('span', {}, el('i', { style: 'background:' + x.color }), x.name))));
 }
 // RATAN sources of the scan date from the prognoz database (view V_RAT_AR_NOAA), exported to
@@ -522,6 +541,7 @@ function drawMain() {
   if (st.tab === 'plot') {
     const cv = render(sc, { big: true, guides: st.guides, lineScale: V.getLineScale() });
     cv.className = 'scan-canvas'; cv.setAttribute('role', 'img');
+    cv.style.maxWidth = Math.min(663, Math.floor(fitH() * 663 / 450)) + 'px';     // fits the screen like the other plots
     cv.setAttribute('aria-label', 'Solar scan ' + fmtDate(sc.obs.date) + ', ' + sc.obs.time + ' UT: Stokes I and V, all channels ≥3 GHz');
     box.replaceChildren(cv); return;
   }
@@ -539,7 +559,7 @@ function drawMain() {
     });
     const main = series.filter(s => !s.qs);
     const firstRows = st.param === 'RL' ? series.filter(s => !s.dash || s.axis === 1).map(s => s.y) : main.map(s => s.y);
-    put(V.chart(series, { ...common, width: CW(), height: CW(), yLabel: yl, yr: yr0(firstRows, g), y2: y2opt(series.filter(s => s.axis === 2).map(s => s.y), g) }), sel.length <= 24 ? legend(main) : el('p', { class: 'muted', style: 'font-size:12px;margin:6px 0 0', text: sel.length + ' ch: blue ' + sc.freq[sel[0]].toFixed(2) + ' GHz, orange ' + sc.freq[sel[sel.length - 1]].toFixed(2) + ' GHz' }));
+    put(chart(series, { ...common, width: CW(), height: DH(), aspect: true, yLabel: yl, yr: yr0(firstRows, g), y2: y2opt(series.filter(s => s.axis === 2).map(s => s.y), g) }), sel.length <= 24 ? legend(main) : el('p', { class: 'muted', style: 'font-size:12px;margin:6px 0 0', text: sel.length + ' ch: blue ' + sc.freq[sel[0]].toFixed(2) + ' GHz, orange ' + sc.freq[sel[sel.length - 1]].toFixed(2) + ' GHz' }));
     if (isPair()) extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: st.param === 'IV' ? 'Solid I (left axis), dotted V (right axis).' : 'Solid R, dotted L, common axis.' }));
     if (showQs) { extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: qsNote() }), qsDetails()); }
     return;
@@ -557,7 +577,7 @@ function drawMain() {
       if (showQs) series.push({ x: g.x, y: qsCurve(c, g).map(sc1), color: '#0F1B2D', dash: '5 4', width: 1 });
       labels.push({ y: off + 0.1, text: sc.freq[c].toFixed(2) + ' GHz', color: colorOf(c) });
     });
-    put(V.chart(series, { ...common, width: CW(), yLabel: yl + ' (own scale)', yr: [-0.2, n + 0.1], yTicks: false, labels, height: Math.max(CW(), 40 * n + 60) }));
+    put(chart(series, { ...common, width: CW(), yLabel: yl + ' (own scale)', yr: [-0.2, n + 0.1], yTicks: false, labels, height: DH(), aspect: true }));
     if (isPair()) extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: st.param === 'IV' ? 'Solid I, dashed V (own scale, zero mid-band).' : 'Solid R, dashed L, common per channel.' }));
     if (showQs) extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: qsNote() }), qsDetails());
     return;
@@ -574,7 +594,7 @@ function drawMain() {
       wrap.append(el('div', { style: 'cursor:pointer', title: 'Open in Scan' },
         el('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, el('span', { class: 'mono', style: 'font-size:12px;color:var(--muted)', text: sc.freq[c].toFixed(3) + ' GHz' }),
           el('button', { type: 'button', class: 'x-btn', title: 'Remove ' + sc.freq[c].toFixed(3) + ' GHz', 'aria-label': 'Remove ' + sc.freq[c].toFixed(3) + ' GHz', text: '×', onclick: e => { e.stopPropagation(); excludeFreqs([sc.freq[c]]); } })),
-        V.chart(sr, { width: 420, height: 220, guides: guides(), marks: marks(), y2: y2 ? y2opt([y2], g) : undefined, yr: st.scale === 'full' ? same : yr0(st.param === 'RL' ? [rows[k], y2] : [rows[k]], g), yLabel: '', xLabel: '', xr: st.zoom || undefined, onClick: () => { st.single = c; selectTab('single'); } })));
+        chart(sr, { width: 420, height: 220, guides: guides(), marks: marks(), y2: y2 ? y2opt([y2], g) : undefined, yr: st.scale === 'full' ? same : yr0(st.param === 'RL' ? [rows[k], y2] : [rows[k]], g), yLabel: '', xLabel: '', xr: st.zoom || undefined, onClick: () => { st.single = c; selectTab('single'); } })));
     });
     put(wrap);
     if (sel.length > 36) extra.append(el('p', { class: 'muted', text: 'First 36 of ' + sel.length + ' channels.' }));
@@ -589,8 +609,8 @@ function drawMain() {
     if (st.tab === 'waterfall') {
       // high frequencies in front (at the bottom), low ones behind
       const step = Math.max(1, Math.round(sc.nChan / 40)), idx = all.filter(c => c % step === 0).reverse();
-      box.replaceChildren(V.waterfall(gg.x, idx.map(c => sc.freq[c]), idx.map(c => clipped[c]), yl, guides(), CW()));
-    } else box.replaceChildren(V.map2d(gg.x, sc.freq, clipped, st.tab, yl, pick, 'frequency, GHz', guides(), CW()));
+      box.replaceChildren(V.waterfall(gg.x, idx.map(c => sc.freq[c]), idx.map(c => clipped[c]), yl, guides(), fitSize()));
+    } else box.replaceChildren(V.map2d(gg.x, sc.freq, clipped, st.tab, yl, pick, 'frequency, GHz', guides(), fitSize()));
     return;
   }
   if (st.tab === 'point') { drawPoint(g, sel); return; }
@@ -601,19 +621,19 @@ function drawMain() {
       series.push({ name: sc.freq[a].toFixed(2) + '−' + sc.freq[b].toFixed(2), color: sel.length <= 11 ? PALETTE[(k - 1) % 10] : colorOf(a), x: g.x, y: ya.map((v, j) => v - yb[j]) });
     }
     if (!series.length) { box.replaceChildren(el('div', { class: 'empty', text: 'Select at least two channels.' })); return; }
-    box.replaceChildren(V.chart(series, { ...common, width: CW(), height: 560, yLabel: 'diff ' + yl, yr: yr(series.map(s => s.y), g) }), series.length <= 24 ? legend(series) : '');
+    box.replaceChildren(chart(series, { ...common, width: CW(), height: DH(), aspect: true, yLabel: 'diff ' + yl, yr: yr(series.map(s => s.y), g) }), series.length <= 24 ? legend(series) : '');
     return;
   }
   if (st.tab === 'gauss') { drawGauss(g, sel[0]); return; }
   if (st.tab === 'fft') {
     const series = sel.slice(0, 10).map((c, k) => { const p = V.powerSpectrum(ser(c, g, pp() === 'p' ? 'I' : pp(), st.qsMethod), g.step); return { name: sc.freq[c].toFixed(2) + ' GHz', color: PALETTE[k % 10], x: p.period, y: p.logPower }; });
-    box.replaceChildren(V.chart(series, { xLabel: 'period, arcsec', yLabel: 'log power', logX: true, height: 380 }), legend(series));
+    box.replaceChildren(chart(series, { xLabel: 'period, arcsec', yLabel: 'log power', logX: true, width: CW(), height: DH(), aspect: true }), legend(series));
     extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: 'Quiet Sun removed first. Periods below beam width are noise.' }));
     return;
   }
   if (st.tab === 'wavelet') {
     const c = sel[0], y = ser(c, g, pp() === 'p' ? 'I' : pp(), st.qsMethod), w = V.wavelet(y, g.step);
-    box.replaceChildren(V.map2d(g.x, w.periods.map(Math.log10), w.rows, 'map', 'amplitude', pick, 'log period, arcsec', guides(), CW()));
+    box.replaceChildren(V.map2d(g.x, w.periods.map(Math.log10), w.rows, 'map', 'amplitude', pick, 'log period, arcsec', guides(), fitSize()));
     extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: 'Channel ' + sc.freq[c].toFixed(3) + ' GHz. Y: log period (' + Math.round(w.periods[0]) + '–' + Math.round(w.periods[w.periods.length - 1]) + '″).' }));
     return;
   }
@@ -693,12 +713,12 @@ function drawSingle(g, sel, sunEl) {
   if (y2) sr.push({ name: comps()[1] + (st.param === 'IV' ? ' (right axis)' : ''), x: g.x, y: y2, color: '#1E4FB8', dash: '4 3', width: 1.5, axis: st.param === 'IV' ? 2 : 1 });
   let t = null;
   if (withQs) { t = qsCurve(c, g); sr.push({ name: 'quiet Sun', x: g.x, y: t, color: '#0F1B2D', dash: '6 4', width: 1.5 }); }
-  const parts = [tb, V.chart(sr, { xLabel: 'arcsec from disk centre', yLabel: (st.param === 'RL' ? 'R, L' : pp()) + ', ' + unit(), guides: guides(), marks: marks(), helio: helio(), onClick: pick, onZoom: zoom, xr: st.zoom || undefined, width: CW(), height: CW(), yr: yr0(sr.filter(s => s.axis !== 2).map(s => s.y), g), y2: y2 ? y2opt([y2], g) : undefined }), legend(sr)];
+  const parts = [tb, chart(sr, { xLabel: 'arcsec from disk centre', yLabel: (st.param === 'RL' ? 'R, L' : pp()) + ', ' + unit(), guides: guides(), marks: marks(), helio: helio(), onClick: pick, onZoom: zoom, xr: st.zoom || undefined, width: CW(), height: DH(), aspect: true, yr: yr0(sr.filter(s => s.axis !== 2).map(s => s.y), g), y2: y2 ? y2opt([y2], g) : undefined }), legend(sr)];
   box.replaceChildren(...(sunEl ? [tb, sunEl] : parts));
   if (withQs) {
     const res = y.map((v, i) => v - t[i]);
     extra.append(el('div', { class: 'plot' }, el('div', { style: 'font-size:13px;font-weight:600;margin-bottom:4px', text: 'Residual: scan − template' }),
-      V.chart([{ x: g.x, y: res, color: '#1E4FB8', width: 1.5 }], { xLabel: 'arcsec from disk centre', yLabel: 'K', guides: guides(), onClick: pick, onZoom: zoom, xr: st.zoom || undefined, width: CW(), height: 260, yr: yr([res], g) })));
+      chart([{ x: g.x, y: res, color: '#1E4FB8', width: 1.5 }], { xLabel: 'arcsec from disk centre', yLabel: 'K', guides: guides(), onClick: pick, onZoom: zoom, xr: st.zoom || undefined, width: CW(), height: 260, yr: yr([res], g) })));
     if (['model', 'touch', 'modeltq'].includes(st.qsMethod)) {
       const q = fitQuietSun(sc).ch[c];
       extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: `Model: centre ${Math.round(q.A)} K (TQSUN ${Math.round(q.tq)} K, ratio ${(q.A / q.tq).toFixed(2)}), ρ = ${q.rho.toFixed(3)}, θh = ${q.th.toFixed(0)}″, θv = ${(q.tv / 60).toFixed(1)}′, Δx ${q.dx.toFixed(0)}″. ` + qsNote() }), qsDetails());
@@ -779,7 +799,7 @@ function drawPoint(g, sel) {
   $('pos').min = xmin; $('pos').max = xmax; $('pos').value = st.pos; $('pos-v').textContent = st.pos;
   // scan with the point marked
   const ss = sel.slice(0, 6).map((c, k) => ({ name: sc.freq[c].toFixed(2) + ' GHz', color: PALETTE[k % 10], x: g.x, y: ser(c, g) }));
-  const top = V.chart(ss, { xLabel: 'arcsec from disk centre', yLabel: pp() + ', ' + unit(), guides: guides(), mark: st.pos, onClick: x => { st.pos = Math.round(x); draw(); }, onZoom: zoom, xr: st.zoom || undefined, height: 260, yr: yr(ss.map(s => s.y), g) });
+  const top = chart(ss, { xLabel: 'arcsec from disk centre', yLabel: pp() + ', ' + unit(), guides: guides(), mark: st.pos, onClick: x => { st.pos = Math.round(x); draw(); }, onZoom: zoom, xr: st.zoom || undefined, height: 260, yr: yr(ss.map(s => s.y), g) });
   // spectra
   const j = g.x.reduce((b, x, i) => Math.abs(x - st.pos) < Math.abs(g.x[b] - st.pos) ? i : b, 0);
   const fr = sc.freq, I = [], Vv = [], dx = [], pk = [];
@@ -790,9 +810,9 @@ function drawPoint(g, sel) {
     dx.push(p ? p.dx : NaN); pk.push(p ? p.v : NaN);
   });
   const qsNote = st.qsMode === 'sub' ? ' (quiet Sun removed)' : '';
-  const s1 = V.chart([{ x: fr, y: I, color: '#C2410C', width: 1.8 }, { x: fr, y: Vv, color: '#1E4FB8', dash: '5 4', width: 1.6 }], { xLabel: 'frequency, GHz', yLabel: 'K', width: 420, height: 260, yr: V.percentileRange([I, Vv], 0, 100) });
-  const s2 = V.chart([{ x: fr, y: dx, color: '#0F766E', width: 1.6 }], { xLabel: 'frequency, GHz', yLabel: 'Δx, arcsec', width: 420, height: 260, yr: V.percentileRange([dx], 0, 100) });
-  const s3 = V.chart([{ x: fr, y: pk, color: '#C2410C', width: 1.8 }], { xLabel: 'frequency, GHz', yLabel: 'peak I, K', width: 420, height: 260, yr: V.percentileRange([pk], 0, 100) });
+  const s1 = chart([{ x: fr, y: I, color: '#C2410C', width: 1.8 }, { x: fr, y: Vv, color: '#1E4FB8', dash: '5 4', width: 1.6 }], { xLabel: 'frequency, GHz', yLabel: 'K', width: 420, height: 260, yr: V.percentileRange([I, Vv], 0, 100) });
+  const s2 = chart([{ x: fr, y: dx, color: '#0F766E', width: 1.6 }], { xLabel: 'frequency, GHz', yLabel: 'Δx, arcsec', width: 420, height: 260, yr: V.percentileRange([dx], 0, 100) });
+  const s3 = chart([{ x: fr, y: pk, color: '#C2410C', width: 1.8 }], { xLabel: 'frequency, GHz', yLabel: 'peak I, K', width: 420, height: 260, yr: V.percentileRange([pk], 0, 100) });
   const cell = (t, n) => el('div', {}, el('div', { style: 'font-size:13px;font-weight:600;margin:4px 0', text: t }), n);
   box.replaceChildren(top, legend(ss));
   extra.append(el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:6px' },
@@ -808,7 +828,7 @@ function drawGauss(g, c) {
   const theta = V.beamArcsec(sc.freq[c]);
   const src = V.gaussSources(g.x, y, yv, theta);
   const fits = src.map((s, k) => ({ x: g.x, y: g.x.map(x => s.A * Math.exp(-2.773 * (x - s.pos) ** 2 / (s.B * s.B))), color: PALETTE[(k + 1) % 10], dash: '5 3', width: 1.2 }));
-  box.replaceChildren(V.chart([{ x: g.x, y, color: '#0F1B2D', width: 1.6 }, ...fits], { xLabel: 'arcsec from disk centre', yLabel: 'I − quiet Sun, K', guides: guides(), onClick: pick, onZoom: zoom, xr: st.zoom || undefined, yr: yr([y], g) }));
+  box.replaceChildren(chart([{ x: g.x, y, color: '#0F1B2D', width: 1.6 }, ...fits], { xLabel: 'arcsec from disk centre', yLabel: 'I − quiet Sun, K', guides: guides(), onClick: pick, onZoom: zoom, xr: st.zoom || undefined, yr: yr([y], g) }));
   const head = ['№', 'x, ″', 'F⁰, K', 'B, ″', 'B₀, ″', 'p, %', '1,064·F⁰·B, K·″'];
   const rows = src.map((s, k) => [k + 1, s.pos.toFixed(0), Math.round(s.A), s.B.toFixed(0), Number.isFinite(s.B0) ? s.B0.toFixed(0) : '—', Number.isFinite(s.p) ? s.p.toFixed(1) : '—', Math.round(s.area)]);
   const table = el('table', { style: 'min-width:560px' }, el('thead', {}, el('tr', {}, ...head.map(h => el('th', { scope: 'col', class: 'num', text: h })))),
@@ -836,7 +856,7 @@ async function drawAzimuths(c) {
     series.push({ x: gi.x, y: y.map(v => off + 0.9 * (v - a) / (b - a)), color: n === st.path.split('/').pop() ? '#C2410C' : '#1E4FB8', width: 1.3 });
     labels.push({ y: off + 0.1, text: s.obs.time.slice(0, 5) + ' UT, az ' + Math.round(s.az) + '°' });
   });
-  box.replaceChildren(V.chart(series, { xLabel: 'arcsec from disk centre', yLabel: pp() + ' (own scale)', yr: [-0.2, k + 0.1], yTicks: false, labels, guides: guides(), height: Math.max(300, 46 * k + 60), xr: st.zoom || undefined, onZoom: zoom }));
+  box.replaceChildren(chart(series, { xLabel: 'arcsec from disk centre', yLabel: pp() + ' (own scale)', yr: [-0.2, k + 0.1], yTicks: false, labels, guides: guides(), width: CW(), height: DH(), aspect: true, xr: st.zoom || undefined, onZoom: zoom }));
   extra.append(el('p', { class: 'muted', style: 'font-size:13px', text: k + ' scan' + (k === 1 ? '' : 's') + ' on ' + fmtDate(sc.obs.date) + ' at ' + f.toFixed(3) + ' GHz; current in orange. Shifts = rotation and position angle.' }));
 }
 

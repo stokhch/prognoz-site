@@ -393,6 +393,8 @@ section.main > #plot { margin-top: 0; padding-top: 0; }
 .tree .file small { color: inherit; opacity: .7; font-family: var(--mono); }
 .tree .note { padding: 6px 8px; color: var(--muted); font-size: 13px; }
 .scan-canvas { display: block; width: 100%; max-width: 663px; height: auto; margin: 0 auto; background: #000; }
+/* the forecast picture (663 x 450) fits the screen height too, like the other plots (views.js fitStyle) */
+.scan-canvas { max-width: min(663px, calc((100vh - 56px) * 1.4733)); max-width: min(663px, calc((100dvh - 56px) * 1.4733)); }
 
 /* archive pages: charts, calendar, score tiles (archive.html, summary.html, region.html, tables.html) */
 .chart svg { display: block; }
