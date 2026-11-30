@@ -53,6 +53,14 @@
         <h2 id="tree-h" style="font-size: 14px">Archive</h2>
         <span style="display: flex; gap: 4px"><button class="icon-btn" type="button" id="reload" title="Reload" aria-label="Reload">↻</button><button class="icon-btn" type="button" id="fold" title="Collapse" aria-label="Collapse" aria-expanded="true">‹</button></span>
       </div>
+      <label class="sr-only" for="arc-src">Data source</label>
+      <select id="arc-src" class="arc-src" title="Where to read scans from"></select>
+      <div id="disk-box" class="disk-box" hidden>
+        <button type="button" class="mini-btn" id="pick-dir" title="Pick a folder with FITS files (subfolders too)">Folder…</button>
+        <button type="button" class="mini-btn" id="pick-files" title="Pick one or more FITS files">Files…</button>
+        <input type="file" id="in-files" multiple accept=".fits,.fit,.gz" hidden>
+        <input type="file" id="in-dir" webkitdirectory multiple hidden>
+      </div>
       <p class="muted" id="src" role="status" style="margin: 0; font-size: 11.5px; line-height: 1.4">Reading…</p>
       <div class="tree compact-tree" id="tree" style="max-height: 70vh"></div>
     </nav>
@@ -171,7 +179,7 @@
       <details class="card prose help-box" id="help">
         <summary><b>Help</b> — how to use this page</summary>
         <ul>
-          <li><b>Archive</b> (left): years → months → level2 scans <code>YYYYMMDD_hhmmss_sunAZ_out.fits</code>, local time in the name (LT = UT+3). The link button copies a link to the open scan.</li>
+          <li><b>Archive</b> (left): years → months → scans. The list above the tree chooses the source: the <b>site copy</b> (level2 <code>YYYYMMDD_hhmmss_sunAZ_out.fits</code>, local time in the name, LT = UT+3); <b>spbf.sao.ru level2</b> (the processed archive, same names); <b>SSPC level1</b> straight from solar.sao.ru (<code>…_sun+AZ.fits</code>, marked L1: right and left polarization turned into I = (R+L)/2, V = (R−L)/2; needs the server to allow reading from this site, CORS); <b>this computer</b> — a folder or files picked or dropped on the panel, read in the browser, nothing is uploaded. The link button copies a link to the open scan (not for files on this computer).</li>
           <li><b>Scans</b> modes: <b>Forecast</b> — the picture of the forecast page; <b>Scan</b> — one channel (arrows step channels, ✕ removes it); <b>Overlay</b> — channels on one scale, blue = low, orange = high frequency; <b>Stacked</b> — each channel on its own scale; <b>Grid</b> — a small plot per channel; <b>Map</b>, <b>Contours</b> — frequency × position; <b>3D</b> — channels in depth, high frequencies in front.</li>
           <li><b>Stokes</b>: I, V, R = I+V, L = I−V, p = V/I, and the pairs I+V (V on the right axis) and R+L. <b>X range</b>: disk, ±2 R☉, whole record; drag on a chart or turn the mouse wheel over it to zoom (Shift+wheel moves along X), ⟲ resets. <b>Y</b>: full range or robust (0.5–99.5% on the disk).</li>
           <li><b>Channels</b>: pick channels, remove bad ones (kept per file in the browser; “auto” = dropped on reading, I &gt; 10× median). <b>Noisy ◀ ▶</b> (key N) walks working channels from the noisiest down; dead and broken ones are skipped.</li>
@@ -202,7 +210,7 @@ import { legend, PALETTE } from './assets/plot.js';
 import * as V from './assets/views.js';
 import { fitQuietSun } from './assets/quietsun.js';
 import { regionsFor, projectHelio, scanX } from './assets/regions.js';
-import { openArchive, listLevel, parseName } from './assets/archive.js';
+import { sources, openSource, localSource, parseName, isScan, defaultSourceId } from './assets/archive.js';
 import { readLevel2, clean, subset, badChannels, value } from './assets/fits.js';
 import { render } from './assets/scanplot.js';
 import { goesFor, flareClass } from './assets/goes.js';
@@ -226,20 +234,31 @@ const TABS = {
   azim: ['Day azimuths', 'All scans of the day, first channel, top to bottom by time.']
 };
 const $ = id => document.getElementById(id);
-const st = { dbOn: true, goesOn: true, sliders: true, vSlider: 50, gridShift: 0, guides: true, arOn: true, sunGrid: true, regs: null, regsMsg: '', raw: null, excluded: [], auto: [], qsMode: 'off', qsMethod: 'model', sunOn: false, single: null, sunLayer: 'aia193', sunEvents: true, sunRot: 0, sunFlip: false, arc: null, path: null, level2: null, param: 'I', range: 'sun2', scale: 'full', tab: 'group', freqOn: null, pos: null, zoom: null, buttons: new Map(), dayCache: new Map() };
+const st = { dbOn: true, goesOn: true, sliders: true, vSlider: 50, gridShift: 0, guides: true, arOn: true, sunGrid: true, regs: null, regsMsg: '', raw: null, excluded: [], auto: [], qsMode: 'off', qsMethod: 'model', sunOn: false, single: null, sunLayer: 'aia193', sunEvents: true, sunRot: 0, sunFlip: false, arc: null, srcs: [], local: null, path: null, level2: null, param: 'I', range: 'sun2', scale: 'full', tab: 'group', freqOn: null, pos: null, zoom: null, buttons: new Map(), dayCache: new Map() };
 
 // ---------- archive tree ----------
-// archive path from the address (#YYYY/MM/<file>_out.fits); anything else (old #obs-… links) is ignored
-function wantedPath() { const h = decodeURIComponent(location.hash.slice(1)); return /^\d{4}\/\d{2}\/[^/]+_out\.fits$/i.test(h) ? h : ''; }
+// Sources (assets/archive.js): the site copy (level2), other level2 archives from data/config.json, SSPC level1
+// on solar.sao.ru (read over HTTP like sunview) and files on this computer. The address keeps the open scan:
+// #YYYY/MM/<file> for the site copy (old links), #<source>:YYYY/MM/<file> for the others.
+const SRC_KEY = 'arcSrc';
+function parseHash() {
+  const h = decodeURIComponent(location.hash.slice(1)), m = h.match(/^(?:([a-z][\w-]*):)?(\d{4}\/\d{2}\/[^/]+\.fits(?:\.gz)?)$/i);
+  return m && parseName(m[2].split('/').pop()) ? { id: m[1] || 'copy', path: m[2] } : null;
+}
+const hashOf = (id, path) => (id === 'copy' ? '' : id + ':') + path;
+function wantedPath() { const w = parseHash(); return w && st.arc && w.id === st.arc.id ? w.path : ''; }
+const polOf = name => parseName(name.split('/').pop())?.level === 'level1' ? 'RL' : 'IV';
+const fmtAccepts = (name, fmt) => fmt === 'any' ? !!parseName(name) : isScan(name, fmt);
 
-function group(files) {
+function group(files, fmt) {
   const days = new Map();
   for (const f of files) {
     const p = parseName(f);
-    if (!p) continue;
+    if (!p || !fmtAccepts(f, fmt)) continue;
     if (!days.has(p.day)) days.set(p.day, []);
     days.get(p.day).push({ name: f, ...p });
   }
+  for (const v of days.values()) v.sort((a, b) => a.time < b.time ? -1 : 1);
   return [...days.entries()].sort((a, b) => a[0] < b[0] ? 1 : -1);
 }
 
@@ -258,43 +277,74 @@ function lazyDetails(label, loader, open = false) {
   return d;
 }
 
+// fill the source chooser; the chosen source is remembered in the browser
+async function initSources() {
+  st.srcs = await sources();
+  const sel = $('arc-src');
+  sel.replaceChildren(...st.srcs.map(x => el('option', { value: x.id, text: x.name + (x.blocked ? ' (http: not from https)' : '') })),
+    el('option', { value: 'disk', text: 'this computer (folder or files)…' }));
+  const w = parseHash();
+  let id = w ? w.id : null;
+  if (!id) { try { id = localStorage.getItem(SRC_KEY); } catch (e) { /* no storage */ } }
+  if (!id || (id !== 'disk' && !st.srcs.some(x => x.id === id)) || id === 'disk') id = defaultSourceId(st.srcs);
+  sel.value = id;
+}
+
+function sourceById(id) { return id === 'disk' ? st.local : st.srcs.find(x => x.id === id); }
+
 async function buildTree() {
   st.buttons.clear();
   $('tree').replaceChildren();
+  const id = $('arc-src').value;
+  $('disk-box').hidden = id !== 'disk';
+  try { localStorage.setItem(SRC_KEY, id); } catch (e) { /* ignore */ }
+  const src = sourceById(id);
+  if (!src) {
+    st.arc = null;
+    $('src').textContent = 'Pick a folder or files with RATAN FITS scans: level2 *_out.fits or SSPC level1 *sun*.fits. Nothing is uploaded — files are read in this browser. You can also drop files here.';
+    return;
+  }
   $('src').textContent = 'Reading…';
-  try {
-    st.arc = await openArchive();
-  } catch (e) {
-    $('src').textContent = 'Archive unavailable.';
-    $('tree').append(el('div', { class: 'note', role: 'alert', text: e.message }));
+  try { st.arc = await openSource(src); }
+  catch (e) {
+    st.arc = null;
+    $('src').replaceChildren('Source unavailable: ', el('a', { href: src.url || '#', text: src.name }));
+    const host = (() => { try { return new URL(src.url).host; } catch (x) { return 'the server'; } })(), path = (() => { try { return new URL(src.url).pathname; } catch (x) { return '/'; } })();
+    const why = /: HTTP \d+$/.test(e.message) ? `The server answered, but there is no archive at ${src.url} — check the address in data/config.json.`
+      : src.blocked
+      ? `This page is opened over https, and ${host} serves the archive over http only: browsers do not let an https page read http addresses (mixed content). It works when ${host} has https (and the header Access-Control-Allow-Origin for ${path}) or when the site itself is opened from ${host}.`
+      : `${host} must allow reading from this site: the header Access-Control-Allow-Origin for ${path} (or the site opened from ${host} itself).`;
+    $('tree').append(el('div', { class: 'note', role: 'alert', text: e.message }), el('div', { class: 'note', text: why + ' Meanwhile: download files from the server and open them with “this computer”.' }));
     return;
   }
   const a = st.arc;
-  $('src').replaceChildren('Source: ', el('a', { href: a.url, text: a.name }),
-    a.errors.length ? el('span', { text: ' — main archive blocked (needs https + CORS), showing copy' }) : '');
+  $('src').replaceChildren('Source: ', a.kind === 'local' ? a.name : el('a', { href: a.url, text: a.name }),
+    a.format === 'sspc' ? ' — SSPC level1 (R, L → I, V)' : '',
+    a.kind === 'local' && a.skipped ? ' — ' + a.skipped + ' other file(s) skipped' : '');
   const want = wantedPath().split('/');
   const years = a.top.dirs.filter(d => /^\d{4}\/$/.test(d)).sort().reverse();
+  if (!years.length) { $('tree').append(el('div', { class: 'note', text: a.kind === 'local' ? 'No RATAN FITS among the picked files (names like 20261106_115716_sun0_out.fits or 20261106_115716_sun+24.fits).' : 'No year folders (YYYY/) at ' + a.url })); return; }
   let first = true;
   for (const y of years) {
     const yOpen = want[0] ? want[0] + '/' === y : first;
     const yd = lazyDetails(y.slice(0, 4), async kids => {
-      const lv = await listLevel(a.url, a.url + y);
+      const lv = await a.list(y);
       const months = lv.dirs.filter(d => /^\d{2}\/$/.test(d)).sort().reverse();
       if (!months.length) { kids.replaceChildren(el('div', { class: 'note', text: 'No months' })); return; }
       kids.replaceChildren();
       months.forEach((m, mi) => {
         const mOpen = want[1] ? (yOpen && want[1] + '/' === m) : (yOpen && mi === 0);
         kids.append(lazyDetails(y.slice(0, 4) + '-' + m.slice(0, 2), async mk => {
-          const lm = await listLevel(a.url, a.url + y + m);
-          const days = group(lm.files);
-          if (!days.length) { mk.replaceChildren(el('div', { class: 'note', text: 'No *_out.fits' })); return; }
+          const lm = await a.list(y + m);
+          const days = group(lm.files, a.format);
+          if (!days.length) { mk.replaceChildren(el('div', { class: 'note', text: a.format === 'sspc' ? 'No *sun*.fits' : a.format === 'any' ? 'No scans' : 'No *_out.fits' })); return; }
           mk.replaceChildren();
           days.forEach(([day, files], di) => {
             const dk = el('div', { class: 'kids' });
             for (const f of files) {
               const path = y + m + f.name;
-              const b = el('button', { type: 'button', class: 'file', 'aria-current': 'false', onclick: () => openFile(path) },
-                el('span', { text: f.time.slice(0, 5) + ' ' + f.tag }), el('small', { text: 'LT' }));
+              const b = el('button', { type: 'button', class: 'file', 'aria-current': 'false', title: f.name, onclick: () => openFile(path) },
+                el('span', { text: f.time.slice(0, 5) + ' ' + f.tag }), el('small', { text: f.level === 'level1' ? 'L1' : 'LT' }));
               st.buttons.set(path, b);
               dk.append(b);
             }
@@ -312,28 +362,31 @@ async function buildTree() {
 }
 
 // ---------- scan ----------
-async function loadScan(url) {
-  if (st.dayCache.has(url)) return st.dayCache.get(url);
-  const r = await fetch(url, { signal: AbortSignal.timeout(60000) });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const sc = readLevel2(await r.arrayBuffer());
-  st.dayCache.set(url, sc);
+async function loadScan(path, src = st.arc) {
+  const key = src.id + ':' + (src.url || '') + path;
+  if (st.dayCache.has(key)) return st.dayCache.get(key);
+  const sc = readLevel2(await src.read(path), { pol: polOf(path) });
+  st.dayCache.set(key, sc);
   return sc;
 }
 
 async function openFile(path) {
+  if (!st.arc) return;
   st.path = path;
   for (const [p, b] of st.buttons) b.setAttribute('aria-current', String(p === path));
-  if (decodeURIComponent(location.hash.slice(1)) !== path) history.replaceState(null, '', '#' + path);
-  const url = st.arc.url + path;
-  $('fits').href = url;
+  const h = hashOf(st.arc.id, path);
+  if (decodeURIComponent(location.hash.slice(1)) !== h) history.replaceState(null, '', '#' + h);
+  const fl = $('fits');
+  if (fl.href.startsWith('blob:')) URL.revokeObjectURL(fl.href);
+  fl.href = st.arc.href(path);
+  fl.setAttribute('download', path.split('/').pop());
   $('plot').replaceChildren(el('div', { class: 'empty', text: 'Loading ' + path.split('/').pop() + '…' }));
-  try { st.raw = await loadScan(url); }
+  try { st.raw = await loadScan(path); }
   catch (e) { $('plot').replaceChildren(el('div', { class: 'empty', role: 'alert', text: 'Cannot read ' + path + ': ' + e.message })); return; }
   st.zoom = null; st.pos = null; st.freqOn = null; st.single = null;
   st.auto = badChannels(st.raw);
   let saved = null;
-  try { saved = JSON.parse(localStorage.getItem('excl:' + path) || 'null'); } catch (e) { /* no storage */ }
+  try { saved = JSON.parse(localStorage.getItem('excl:' + h) || 'null'); } catch (e) { /* no storage */ }
   st.excluded = Array.isArray(saved) ? saved.map(f => st.raw.freq.findIndex(x => Math.abs(x - f) < 1e-4)).filter(i => i >= 0) : st.auto.slice();
   applyExcl();
 }
@@ -343,7 +396,7 @@ function applyExcl() {
   const prevOn = st.level2 && st.freqOn ? st.level2.freq.filter((_, i) => st.freqOn[i]) : null;
   const prevSingle = st.level2 && st.single !== null ? st.level2.freq[st.single] : null;
   st.level2 = subset(st.raw, st.excluded);
-  try { localStorage.setItem('excl:' + st.path, JSON.stringify(st.excluded.map(i => st.raw.freq[i]))); } catch (e) { /* no storage */ }
+  try { localStorage.setItem('excl:' + hashOf(st.arc ? st.arc.id : 'copy', st.path), JSON.stringify(st.excluded.map(i => st.raw.freq[i]))); } catch (e) { /* no storage */ }
   const fr = st.level2.freq;
   if (prevOn && prevOn.length) { st.freqOn = fr.map(f => prevOn.some(p => Math.abs(p - f) < 1e-4)); if (!st.freqOn.some(Boolean)) pickFreqs('all'); else fillFreqs(); }
   else pickFreqs('all');
@@ -863,13 +916,13 @@ function drawGauss(g, c) {
 
 async function drawAzimuths(c) {
   const box = $('plot'), extra = $('extra'), sc = st.level2, f = sc.freq[c];
-  const dir = st.path.split('/').slice(0, 2).join('/') + '/', day = st.path.split('/').pop().slice(0, 8);
+  const dir = st.path.split('/').slice(0, 2).join('/') + '/', me = parseName(st.path.split('/').pop());
   box.replaceChildren(el('div', { class: 'empty', text: 'Loading the day…' }));
   let files;
-  try { files = (await listLevel(st.arc.url, st.arc.url + dir)).files.filter(n => n.startsWith(day) && /_out\.fits$/i.test(n)); }
+  try { files = (await st.arc.list(dir)).files.filter(n => { const p = parseName(n); return p && p.day === me.day && p.level === me.level && fmtAccepts(n, st.arc.format); }).sort(); }
   catch (e) { box.replaceChildren(el('div', { class: 'empty', role: 'alert', text: e.message })); return; }
   const scans = [];
-  for (const n of files) { try { scans.push({ n, s: clean(await loadScan(st.arc.url + dir + n)) }); } catch (e) { /* skip unreadable */ } }
+  for (const n of files) { try { scans.push({ n, s: clean(await loadScan(dir + n)) }); } catch (e) { /* skip unreadable */ } }
   if (st.tab !== 'azim') return;
   const series = [], labels = [], k = scans.length;
   scans.forEach(({ n, s }, i) => {
@@ -994,7 +1047,27 @@ $('reload').addEventListener('click', () => {
   try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('ls:')) sessionStorage.removeItem(k); } catch (e) { /* ignore */ }
   buildTree();
 });
-window.addEventListener('hashchange', () => { const p = wantedPath(); if (p && p !== st.path && st.arc) openFile(p); });
+window.addEventListener('hashchange', () => {
+  const w = parseHash();
+  if (!w) return;
+  if (st.arc && w.id === st.arc.id) { if (w.path !== st.path) openFile(w.path); return; }
+  if (w.id !== 'disk' && st.srcs.some(x => x.id === w.id)) { $('arc-src').value = w.id; buildTree(); }
+});
+// source chooser, files on this computer (picked or dropped)
+$('arc-src').addEventListener('change', () => { st.path = null; buildTree(); if ($('arc-src').value === 'disk' && !st.local) $('pick-dir').focus(); });
+$('pick-dir').addEventListener('click', () => $('in-dir').click());
+$('pick-files').addEventListener('click', () => $('in-files').click());
+function useLocal(list) {
+  if (!list || !list.length) return;
+  st.local = localSource(list);
+  $('arc-src').value = 'disk';
+  st.path = null;
+  buildTree();
+}
+for (const id of ['in-dir', 'in-files']) $(id).addEventListener('change', e => { useLocal([...e.target.files]); e.target.value = ''; });
+$('archive').addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); $('archive').classList.add('drop'); } });
+$('archive').addEventListener('dragleave', () => $('archive').classList.remove('drop'));
+$('archive').addEventListener('drop', e => { e.preventDefault(); $('archive').classList.remove('drop'); useLocal([...(e.dataTransfer?.files || [])]); });
 $('copy-link').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(location.href); $('msg').textContent = 'Link copied.'; }
   catch (e) { $('msg').textContent = 'No clipboard access.'; }
@@ -1005,7 +1078,7 @@ $('fold').addEventListener('click', () => {
   const a = $('archive'), f = a.classList.toggle('folded');
   if (st.level2) setTimeout(draw, 50); $('fold').textContent = f ? '›' : '‹'; $('fold').setAttribute('aria-expanded', String(!f)); $('fold').title = f ? 'Expand' : 'Collapse';
 });
-buildTree();
+initSources().then(buildTree);
 </script>
 </body>
 </html>
