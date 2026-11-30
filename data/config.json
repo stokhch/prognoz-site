@@ -9,6 +9,6 @@
  "dbtables": "http://spbf.sao.ru/cgi-bin/ion-p?page=rat_dbtables.ion&tab=2&n=1000&mode=1&year={y}&month={m}&day={d}",
  "sspc": {
   "name": "solar.sao.ru — SSPC level1",
-  "url": "https://solar.sao.ru/data/sspc/sun/level1/"
+  "url": "https://solar.sao.ru/data/sspc/"
  }
 }

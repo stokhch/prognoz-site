@@ -141,7 +141,7 @@ export function localSource(fileList) {
 // "archives" (level2 *_out.fits, e.g. spbf.sao.ru/data/level2/; {id, name, url}) and "sspc" (SSPC level1 on
 // solar.sao.ru, read like sunview). A remote archive needs Apache autoindex and, for another site, https
 // and CORS; on the same server as the page neither is needed.
-export const SSPC_DEFAULT = 'https://solar.sao.ru/data/sspc/sun/level1/';
+export const SSPC_DEFAULT = 'https://solar.sao.ru/data/sspc/';   // steps down into sun/ and level1/ itself
 
 export async function sources() {
   let cfg = {};
