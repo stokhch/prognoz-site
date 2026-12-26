@@ -63,6 +63,12 @@ class Search(unittest.TestCase):
         hit = [r for r in good if r["pol"] == "I" and r["kind"] == "emission" and 6.6 < float(r["f_ghz"]) < 7.5
                and abs(float(r["x_arcsec"]) + 581) < 30]
         self.assertGreaterEqual(len(hit), 2, "the line is found on at least 2 of the 3 azimuths")
+        import gzip
+        with gzip.open(os.path.join(out, "spectra.csv.gz"), "rt") as fh:
+            sp = list(csv.DictReader(fh))
+        self.assertEqual(len({(r["file"], r["src"]) for r in sp}) * 77, len(sp), "one row per source and channel")
+        line = [float(r["I"]) for r in sp if r["src"] == "2" and r["file"].endswith("sun+0.fits") and r["I"]]
+        self.assertGreaterEqual(len(line), 70, "fluxes in all good channels (bad ones are left empty)")
 
     def test_clean_scan_has_few_candidates(self):
         root, out = os.path.join(self.tmp, "clean"), os.path.join(self.tmp, "out2")

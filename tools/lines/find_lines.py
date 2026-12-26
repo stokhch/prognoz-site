@@ -13,7 +13,8 @@ Usage (run from the directory where the results should go; data are only read):
 Options of run: --thr 5 (significance), --min-amp 0.03 (fraction of the I continuum), --plots 20, --inject 0.05,0.10 (amplitude, FWHM: completeness test),
   --limit N (first N scans only), --force (ignore high load).
 Output (current directory): candidates.csv, null.csv (quiet-Sun pseudo-sources: false alarm rate),
-  inject.csv (with --inject), summary.txt, plots/*.png.
+  inject.csv (with --inject), spectra.csv.gz (spectrum of every source: one row per source and channel;
+  --no-spectra to skip), summary.txt, plots/*.png.
 
 Method (see the report "Поиск циклотронных линий в данных РАТАН-600"):
   1. relative calibration of every channel by the quiet Sun (off-disk background removed, disk level -> TQSUN);
@@ -39,7 +40,7 @@ try:
 except ImportError:
     sys.exit("numpy is required: python3 -m pip install --user numpy")
 
-VERSION = "find_lines 0.1 (2026-12-26)"
+VERSION = "find_lines 0.2 (2026-12-27)"
 DEFAULT_ROOT = "/data/obs/ratan-600/sspc/sun/level1"
 WIDTHS = (0.03, 0.05, 0.10, 0.15)          # line FWHM as a fraction of frequency (in ln f)
 BEAM_K = 255.0                              # horizontal beam FWHM, arcsec ~ BEAM_K / f[GHz] (0.85" per mm of wavelength)
@@ -612,6 +613,10 @@ def analyse(sc, thr, inject=None, rng=None, min_amp=0.03):
         with np.errstate(invalid="ignore"):
             badch |= np.nanmean(Rm > 3, axis=0) >= 0.5
     res["badch"] = [float(v) for v in f[badch]]
+    # spectra of the real sources as used by the detector (after the ripple correction), for spectra.csv.gz
+    res["spec"] = dict(f=f, good=sc["good"], bad=badch, dx=sc.get("dx", np.zeros(len(f))),
+                       src=[dict(n=num[j], x=allc[j], size=alls[j], FI=FI[j], EI=EI[j], FV=FV[j], EV=EV[j])
+                            for j in range(len(allc)) if not isnull[j]])
     u = np.log(f)
     real = [c for c in res["cands"] if c["kind"] != "inversion"]
     for c in real:
@@ -684,6 +689,26 @@ def load_ok(force):
         print("load is high: not starting (use --force to ignore)")
         return False
     return True
+
+
+SPEC_FIELDS = ["day", "time", "file", "level", "az", "src", "x_arcsec", "size_arcsec", "blend", "f_ghz", "I", "I_err",
+               "V", "V_err", "chan_ok", "chan_dx_arcsec", "unit"]
+
+
+def spec_rows(day, tm, path, sc, res):
+    """rows of spectra.csv.gz: one per source and channel (fluxes = integral over the source, unit x arcsec)."""
+    sp = res.get("spec")
+    if not sp:
+        return []
+    out = []
+    blend = dict((s["x"], s["blend"]) for s in res["sources"])
+    g = lambda v: "%.5g" % v if np.isfinite(v) else ""
+    for s in sp["src"]:
+        for c, fr in enumerate(sp["f"]):
+            out.append([day, tm, os.path.basename(path), sc["level"], "%g" % sc["az"], s["n"], "%.0f" % s["x"], "%.0f" % s["size"],
+                        int(blend.get(s["x"], False)), "%.4f" % fr, g(s["FI"][c]), g(s["EI"][c]), g(s["FV"][c]), g(s["EV"][c]),
+                        int(bool(sp["good"][c]) and not bool(sp["bad"][c])), "%.1f" % sp["dx"][c], sc["unit"]])
+    return out
 
 
 FIELDS = ["day", "time", "file", "level", "az", "src", "x_arcsec", "size_arcsec", "pol", "kind", "f_ghz", "fwhm_pct",
@@ -791,6 +816,12 @@ def mode_run(a):
     rng = (np.random.default_rng(12345) if hasattr(np.random, "default_rng") else np.random.RandomState(12345)) if a.inject else None
     inj = tuple(float(v) for v in a.inject.split(",")) if a.inject else None
     rows, nulls, injr, by_day, nscan, nfail = [], [], [], {}, 0, 0
+    spf = spw = None
+    nspec = 0
+    if not a.no_spectra:
+        spf = gzip.open("spectra.csv.gz", "wt", newline="")
+        spw = csv.writer(spf)
+        spw.writerow(SPEC_FIELDS)
     best = []
     t0 = time.time()
     for k, (day, tm, p) in enumerate(files):
@@ -803,6 +834,10 @@ def mode_run(a):
             continue
         nscan += 1
         by_day.setdefault(day, set()).add(p)
+        if spw is not None:
+            sr = spec_rows(day, tm, p, sc, res)
+            spw.writerows(sr)
+            nspec += len(sr)
         for c in res["cands"]:
             r = rowfmt(day, tm, p, sc, c)
             rows.append(r)
@@ -829,6 +864,8 @@ def mode_run(a):
         w = csv.DictWriter(fh, FIELDS)
         w.writeheader()
         w.writerows(rows)
+    if spf is not None:
+        spf.close()
     with open("null.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, FIELDS)
         w.writeheader()
@@ -873,11 +910,13 @@ def mode_run(a):
             plot(c, sc, (sc["freq"], S, E, C), os.path.join("plots", "%s_src%d_%s_%.2fGHz.png" % (os.path.basename(p).split(".")[0], c["src"], c["pol"], c["f"])))
             done += 1
         lines.append("plots: %d in plots/" % done)
+    if spf is not None:
+        lines.append("spectra: %d rows (source x channel) in spectra.csv.gz" % nspec)
     lines.append("time %.0f s" % (time.time() - t0))
     with open("summary.txt", "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines))
-    print("written: candidates.csv, null.csv%s, summary.txt" % (", inject.csv" if injr else ""))
+    print("written: candidates.csv, null.csv%s%s, summary.txt" % (", inject.csv" if injr else "", "" if a.no_spectra else ", spectra.csv.gz"))
     return 0
 
 
@@ -928,6 +967,7 @@ def main():
     ap.add_argument("--inject", default=None, help="AMP,FWHM e.g. 0.05,0.10: add one synthetic line per source and count recoveries")
     ap.add_argument("--limit", type=int, default=0, help="first N scans only")
     ap.add_argument("--force", action="store_true", help="start even if the load is high")
+    ap.add_argument("--no-spectra", dest="no_spectra", action="store_true", help="do not write spectra.csv.gz")
     ap.add_argument("--where", nargs="+", default=["/data"], help="locate: directories to search")
     ap.add_argument("--days", default="1996-05-10,1996-05-11,1996-05-12", help="locate: comma-separated days")
     ap.add_argument("--depth", type=int, default=6, help="locate: directory depth")
