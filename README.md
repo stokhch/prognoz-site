@@ -153,6 +153,10 @@ python3 -m http.server 8000
 
 Общий код: `assets/history.js` (загрузка по годам, области, CSV), `assets/verify.js` (таблица сопряжённости, TSS, HSS — с тестами), `assets/charts.js` (ряды по датам, точечные графики, без библиотек).
 
+## Поиск циклотронных линий
+
+`tools/lines/` — поиск узких спектральных особенностей (циклотронные линии, детали в V) в сканах ССПК level1 и level2; нужен только Python с numpy. На solar после клонирования репозитория в домашний каталог: `bash ~/prognoz-site/tools/lines/run.sh 2014-10-01 2014-10-10` — результаты в `~/lines-out/`. Подробности и описание результатов — `tools/lines/README.md`.
+
 ## Что дальше
 
 - Экспорт настоящих данных из `ratan-forecast` (PostgreSQL) в `data/`, включая архив (`data/history`, `indices`, `journal`, `sources`).

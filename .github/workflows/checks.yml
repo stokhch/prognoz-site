@@ -27,6 +27,10 @@ jobs:
         run: python3 tools/validate_site.py
       - name: Unit tests
         run: node --test tests/*.test.mjs
+      - name: Line search (tools/lines) on the scan of the site copy
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 -m unittest discover -s tools/lines -v
   external-links:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
