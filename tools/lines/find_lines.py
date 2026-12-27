@@ -40,7 +40,7 @@ try:
 except ImportError:
     sys.exit("numpy is required: python3 -m pip install --user numpy")
 
-VERSION = "find_lines 0.2 (2026-12-27)"
+VERSION = "find_lines 0.3 (2026-12-27)"
 DEFAULT_ROOT = "/data/obs/ratan-600/sspc/sun/level1"
 WIDTHS = (0.03, 0.05, 0.10, 0.15)          # line FWHM as a fraction of frequency (in ln f)
 BEAM_K = 255.0                              # horizontal beam FWHM, arcsec ~ BEAM_K / f[GHz] (0.85" per mm of wavelength)
@@ -386,6 +386,81 @@ def spectra(sc, centres, sizes, shift=0.0, wscale=1.0):
     return FI, EI, FV, EV
 
 
+def _peak_in(x, Es, lo, hi):
+    """maximum of Es on [lo, hi], refined by a parabola through 3 points -> (height, position) or None."""
+    idx = np.flatnonzero((x >= lo) & (x <= hi))
+    if len(idx) < 3:
+        return None
+    i = int(idx[np.argmax(Es[idx])])
+    pk, xp = Es[i], x[i]
+    if 0 < i < len(x) - 1:
+        y0, y1, y2 = Es[i - 1], Es[i], Es[i + 1]
+        den = y0 - 2 * y1 + y2
+        if den < 0:
+            d = max(-0.5, min(0.5, 0.5 * (y0 - y2) / den))
+            pk, xp = y1 - 0.25 * (y0 - y2) * d, x[i] + d * (x[1] - x[0])
+    return pk, xp
+
+
+def peak_spectra(sc, centres, shift=0.0, smooth=1.0, drift=0.5, track=0.15):
+    """height of the local maximum of every source in every channel. The beam maximum wanders from channel to
+    channel: pass 1 looks for the maximum in a window +-drift*beam(f) around the centre (not past halfway to the
+    neighbouring source); a smooth curve x_peak(ln f) (robust quadratic) is fitted through the positions found;
+    pass 2 measures the height within +-track*beam(f) of that curve, so the peak follows the drift but does not
+    jump between neighbouring humps. The scan is smoothed by a boxcar of smooth*beam/4; the position is refined by
+    a parabola through 3 points; V is taken at the position of the I peak. -> PI, PE, PV, PVE, XP (n, nch)."""
+    x, f = sc["x"], sc["freq"]
+    step = abs(x[1] - x[0])
+    n, nch = len(centres), len(f)
+    PI, PE, PV, PVE, XP = (np.full((n, nch), np.nan) for _ in range(5))
+    dxs = sc.get("dx", np.zeros(nch))
+    Es, Vs, ns = {}, {}, np.full(nch, np.nan)
+    for c in range(nch):
+        if not sc["good"][c]:
+            continue
+        k = max(0, int(smooth * 0.25 * float(beam(f[c])) / step))
+        ker = np.ones(2 * k + 1) / (2 * k + 1)
+        Es[c] = np.convolve(sc["E"][c], ker, mode="same")
+        Vs[c] = np.convolve(sc["Vc"][c] - np.median(sc["Vc"][c]), ker, mode="same")
+        ns[c] = sc["noise"][c] / math.sqrt(2 * k + 1)
+
+    def limits(cs, j, c0, half):
+        lo, hi = c0 - half, c0 + half
+        if j > 0:
+            lo = max(lo, 0.5 * (c0 + cs[j - 1]))
+        if j < n - 1:
+            hi = min(hi, 0.5 * (c0 + cs[j + 1]))
+        return lo, hi
+
+    u = np.log(f)
+    for j in range(n):
+        # pass 1: free search; positions relative to the (aligned) centre
+        off = np.full(nch, np.nan)
+        for c in Es:
+            cs = [cc + shift + float(dxs[c]) for cc in centres]
+            b = float(beam(f[c]))
+            r = _peak_in(x, Es[c], *limits(cs, j, cs[j], max(drift * b, 2 * step)))
+            if r is not None:
+                off[c] = r[1] - cs[j]
+        ok = np.isfinite(off)
+        trend = np.zeros(nch)
+        if ok.sum() >= 8:
+            A = np.vander(u - u[ok].mean(), 3)
+            coef, _, _ = huber_lstsq(A[ok], off[ok])
+            trend = A @ coef
+        # pass 2: around the smooth drift curve
+        for c in Es:
+            cs = [cc + shift + float(dxs[c]) for cc in centres]
+            b = float(beam(f[c]))
+            lo, hi = limits(cs, j, cs[j] + trend[c], max(track * b, 2 * step))
+            r = _peak_in(x, Es[c], lo, hi)
+            if r is None:
+                continue
+            PI[j, c], PE[j, c], XP[j, c] = r[0], ns[c], r[1]
+            PV[j, c], PVE[j, c] = np.interp(r[1], x, Vs[c]), ns[c]
+    return PI, PE, PV, PVE, XP
+
+
 # ------------------------------------------------------------------ continuum, residual, detector
 def channel_noise(S, ok, win=9):
     """channel-to-channel scatter of a spectrum: local MAD of the second difference (smooth trends removed)."""
@@ -545,67 +620,78 @@ def analyse(sc, thr, inject=None, rng=None, min_amp=0.03):
     res["flat"] = flat
     variants = [flatfield(f, spectra(sc, allc, alls, shift=d, wscale=k), unbl)[0]
                 for d, k in ((0.15 * bw, 1.0), (-0.15 * bw, 1.0), (0.0, 0.85), (0.0, 1.15))]
+    # second method: height of the local maximum (window follows the wandering beam maximum)
+    PI, PE, PV, PVE, XP = peak_spectra(sc, allc)
+    praw = (PI, PE, PV, PVE)
+    (PI, PE, PV, PVE), _ = flatfield(f, praw, unbl)
+    for j in range(len(allc)):
+        if isnull[j]:
+            PI[j], PE[j], PV[j], PVE[j] = praw[0][j], praw[1][j], praw[2][j], praw[3][j]
+    pvariants = [flatfield(f, peak_spectra(sc, allc, shift=d, smooth=k)[:4], unbl)[0]
+                 for d, k in ((0.15 * bw, 1.0), (-0.15 * bw, 1.0), (0.0, 0.5), (0.0, 2.0))]
+    methods = (("integral", (FI, EI, FV, EV), variants), ("peak", (PI, PE, PV, PVE), pvariants))
     i10 = int(np.argmin(np.abs(f - 10.0)))
     resid = {}                                  # residual of I per real source, for the channel-anomaly rule
     num = {}
     for j in range(len(allc)):
         if not isnull[j]:
             num[j] = len(num)
-    for j, (xc, sz) in enumerate(zip(allc, alls)):
-        blend = any(abs(xc - o) < 0.8 * beam(f.min()) for o in allc if o != xc and not isnull[allc.index(o)])
-        src = dict(x=xc, size=sz, null=isnull[j], flux10=FI[j, i10], blend=blend)
-        if not isnull[j]:
-            res["sources"].append(src)
-        CI = None
-        for pol, S, E, vi in (("I", FI[j], EI[j], 0), ("V", FV[j], EV[j], 2)):
-            C, r = continuum(f, S, E)
-            if C is None:
-                continue
-            if pol == "I":
-                CI = C
-            if pol == "I" and not isnull[j]:
-                resid[j] = r
-            for f0, w, sig, nchan in detect(f, r, thr):
-                stable = True
-                for var in variants:
-                    Cv, rv = continuum(f, var[vi][j], var[vi + 1][j])
-                    if Cv is None:
-                        stable = False
-                        break
-                    near = [h for h in detect(f, rv, 0.6 * thr) if abs(math.log(h[0] / f0)) < w / 2 and (h[2] > 0) == (sig > 0)]
-                    if not near:
-                        stable = False
-                        break
+    for method, (MI, MEI, MV, MEV), mvariants in methods:
+        for j, (xc, sz) in enumerate(zip(allc, alls)):
+            blend = any(abs(xc - o) < 0.8 * beam(f.min()) for o in allc if o != xc and not isnull[allc.index(o)])
+            if not isnull[j] and method == "integral":
+                res["sources"].append(dict(x=xc, size=sz, null=False, flux10=FI[j, i10], blend=blend))
+            CI = None
+            for pol, S, E, vi in (("I", MI[j], MEI[j], 0), ("V", MV[j], MEV[j], 2)):
+                C, r = continuum(f, S, E)
+                if C is None:
+                    continue
                 if pol == "I":
-                    kind, amp = ("emission" if sig > 0 else "absorption"), line_amp(f, S, C, E, f0, w)
-                else:               # V: sign of the excess; amplitude relative to the I continuum
-                    kind = "V-positive" if sig > 0 else "V-negative"
-                    amp = line_amp(f, S, C, E, f0, w) * (np.interp(math.log(f0), np.log(f), C) /
-                                                          np.interp(math.log(f0), np.log(f), CI)) if CI is not None else float("nan")
-                if np.isfinite(amp) and abs(amp) < min_amp:
-                    continue        # too weak against the I continuum to be a line worth checking
-                row = dict(src=num.get(j, -1), x=xc, size=sz, pol=pol, kind=kind, f=f0, w=w,
-                           sig=sig, nch=nchan, amp=amp, stable=stable, blend=blend,
-                           flux10=FI[j, i10], null=isnull[j])
-                (res["nulls"] if isnull[j] else res["cands"]).append(row)
-            if pol == "V" and not isnull[j]:
-                for fi in inversions(f, S, E):
-                    res["cands"].append(dict(src=num.get(j, -1), x=xc, size=sz, pol="V", kind="inversion", f=fi, w=0.0, sig=0.0, nch=0,
-                                             amp=float("nan"), stable=True, blend=blend, flux10=FI[j, i10], null=False))
-            if inject and pol == "I" and not isnull[j] and rng is not None:
-                amp, w = inject
-                ok = np.flatnonzero(np.isfinite(S))
-                if len(ok) > 10:
-                    lo, hi = math.log(f[ok].min()) + w, math.log(f[ok].max()) - w
-                    if hi > lo:
-                        f0 = math.exp(rng.uniform(lo, hi))
-                        g = np.exp(-0.5 * ((np.log(f) - math.log(f0)) / (w * FWHM2SIG)) ** 2)
-                        Si = S + amp * C * g
-                        Ci, ri = continuum(f, Si, E)
-                        hit = Ci is not None and any(abs(math.log(h[0] / f0)) < w / 2 and h[2] > 0 for h in detect(f, ri, thr))
-                        snr_true = float(amp * np.interp(math.log(f0), np.log(f[ok]), C[ok]) /
-                                         np.interp(math.log(f0), np.log(f[ok]), E[ok]))
-                        res["inj"].append(dict(src=num.get(j, -1), f=f0, amp=amp, w=w, found=bool(hit), snr_channel=snr_true))
+                    CI = C
+                if pol == "I" and not isnull[j] and method == "integral":
+                    resid[j] = r
+                for f0, w, sig, nchan in detect(f, r, thr):
+                    stable = True
+                    for var in mvariants:
+                        Cv, rv = continuum(f, var[vi][j], var[vi + 1][j])
+                        if Cv is None:
+                            stable = False
+                            break
+                        near = [h for h in detect(f, rv, 0.6 * thr) if abs(math.log(h[0] / f0)) < w / 2 and (h[2] > 0) == (sig > 0)]
+                        if not near:
+                            stable = False
+                            break
+                    if pol == "I":
+                        kind, amp = ("emission" if sig > 0 else "absorption"), line_amp(f, S, C, E, f0, w)
+                    else:               # V: sign of the excess; amplitude relative to the I continuum
+                        kind = "V-positive" if sig > 0 else "V-negative"
+                        amp = line_amp(f, S, C, E, f0, w) * (np.interp(math.log(f0), np.log(f), C) /
+                                                              np.interp(math.log(f0), np.log(f), CI)) if CI is not None else float("nan")
+                    if np.isfinite(amp) and abs(amp) < min_amp:
+                        continue        # too weak against the I continuum to be a line worth checking
+                    row = dict(src=num.get(j, -1), x=xc, size=sz, pol=pol, method=method, kind=kind, f=f0, w=w,
+                               sig=sig, nch=nchan, amp=amp, stable=stable, blend=blend,
+                               flux10=FI[j, i10], null=isnull[j], spec=(f, S, E, C))
+                    (res["nulls"] if isnull[j] else res["cands"]).append(row)
+                if pol == "V" and not isnull[j] and method == "integral":
+                    for fi in inversions(f, S, E):
+                        res["cands"].append(dict(src=num.get(j, -1), x=xc, size=sz, pol="V", method=method, kind="inversion", f=fi,
+                                                 w=0.0, sig=0.0, nch=0, amp=float("nan"), stable=True, blend=blend,
+                                                 flux10=FI[j, i10], null=False, spec=None))
+                if inject and pol == "I" and not isnull[j] and rng is not None:
+                    amp, w = inject
+                    ok = np.flatnonzero(np.isfinite(S))
+                    if len(ok) > 10:
+                        lo, hi = math.log(f[ok].min()) + w, math.log(f[ok].max()) - w
+                        if hi > lo:
+                            f0 = math.exp(rng.uniform(lo, hi))
+                            g = np.exp(-0.5 * ((np.log(f) - math.log(f0)) / (w * FWHM2SIG)) ** 2)
+                            Ci, ri = continuum(f, S + amp * C * g, E)
+                            hit = Ci is not None and any(abs(math.log(h[0] / f0)) < w / 2 and h[2] > 0 for h in detect(f, ri, thr))
+                            snr_true = float(amp * np.interp(math.log(f0), np.log(f[ok]), C[ok]) /
+                                             np.interp(math.log(f0), np.log(f[ok]), E[ok]))
+                            res["inj"].append(dict(src=num.get(j, -1), method=method, f=f0, amp=amp, w=w, found=bool(hit),
+                                                   snr_channel=snr_true))
     # channel anomaly: |residual| > 3 sigma in half of the sources or more -> instrumental channel in this scan
     nsrc = len(res["sources"])
     if len(resid) >= 3:
@@ -615,17 +701,18 @@ def analyse(sc, thr, inject=None, rng=None, min_amp=0.03):
     res["badch"] = [float(v) for v in f[badch]]
     # spectra of the real sources as used by the detector (after the ripple correction), for spectra.csv.gz
     res["spec"] = dict(f=f, good=sc["good"], bad=badch, dx=sc.get("dx", np.zeros(len(f))),
-                       src=[dict(n=num[j], x=allc[j], size=alls[j], FI=FI[j], EI=EI[j], FV=FV[j], EV=EV[j])
+                       src=[dict(n=num[j], x=allc[j], size=alls[j], FI=FI[j], EI=EI[j], FV=FV[j], EV=EV[j],
+                                 PI=PI[j], PV=PV[j], XP=XP[j])
                             for j in range(len(allc)) if not isnull[j]])
     u = np.log(f)
     real = [c for c in res["cands"] if c["kind"] != "inversion"]
     for c in real:
-        same = {o["src"] for o in real if o["src"] != c["src"] and o["pol"] == c["pol"] and o["kind"] == c["kind"]
+        same = {o["src"] for o in real if o["method"] == c["method"] and o["src"] != c["src"] and o["pol"] == c["pol"] and o["kind"] == c["kind"]
                 and abs(math.log(o["f"] / c["f"])) < max(o["w"], c["w"]) / 2}
-        innull = any(o["pol"] == c["pol"] and o["kind"] == c["kind"] and abs(math.log(o["f"] / c["f"])) < max(o["w"], c["w"]) / 2
+        innull = any(o["method"] == c["method"] and o["pol"] == c["pol"] and o["kind"] == c["kind"] and abs(math.log(o["f"] / c["f"])) < max(o["w"], c["w"]) / 2
                      for o in res["nulls"])
         # flux exchange between neighbours: opposite-sign feature at the same frequency in a source within 3 beams
-        swap = any(o["src"] != c["src"] and o["pol"] == c["pol"] and o["kind"] != c["kind"]
+        swap = any(o["method"] == c["method"] and o["src"] != c["src"] and o["pol"] == c["pol"] and o["kind"] != c["kind"]
                    and abs(o["x"] - c["x"]) < 1.5 * beam(c["f"]) + (c["size"] + o["size"]) / 2
                    and abs(math.log(o["f"] / c["f"])) < max(o["w"], c["w"]) / 2 for o in real)
         inwin = np.abs(u - math.log(c["f"])) < max(c["w"], 0.02) / 2
@@ -636,8 +723,14 @@ def analyse(sc, thr, inject=None, rng=None, min_amp=0.03):
     for c in res["cands"]:
         c.setdefault("common", False)
         c["harmonic"], c["B_kG"] = "", ""
+    # found by both methods (integral and peak) at the same frequency in the same source
+    for c in real:
+        c["both"] = any(o["method"] != c["method"] and o["src"] == c["src"] and o["pol"] == c["pol"] and o["kind"] == c["kind"]
+                        and abs(math.log(o["f"] / c["f"])) < max(o["w"], c["w"]) for o in real)
+    for c in res["cands"] + res["nulls"]:
+        c.setdefault("both", False)
     # harmonics s/(s+1) among good emission lines of one source
-    em = [c for c in real if c["kind"] == "emission" and not c["common"]]
+    em = [c for c in real if c["kind"] == "emission" and not c["common"] and c["method"] == "integral"]
     for a in em:
         for b in em:
             if a is b or a["src"] != b["src"] or b["f"] <= a["f"]:
@@ -692,7 +785,7 @@ def load_ok(force):
 
 
 SPEC_FIELDS = ["day", "time", "file", "level", "az", "src", "x_arcsec", "size_arcsec", "blend", "f_ghz", "I", "I_err",
-               "V", "V_err", "chan_ok", "chan_dx_arcsec", "unit"]
+               "V", "V_err", "I_peak", "V_peak", "x_peak_arcsec", "chan_ok", "chan_dx_arcsec", "unit"]
 
 
 def spec_rows(day, tm, path, sc, res):
@@ -707,20 +800,21 @@ def spec_rows(day, tm, path, sc, res):
         for c, fr in enumerate(sp["f"]):
             out.append([day, tm, os.path.basename(path), sc["level"], "%g" % sc["az"], s["n"], "%.0f" % s["x"], "%.0f" % s["size"],
                         int(blend.get(s["x"], False)), "%.4f" % fr, g(s["FI"][c]), g(s["EI"][c]), g(s["FV"][c]), g(s["EV"][c]),
+                        g(s["PI"][c]), g(s["PV"][c]), "%.1f" % s["XP"][c] if np.isfinite(s["XP"][c]) else "",
                         int(bool(sp["good"][c]) and not bool(sp["bad"][c])), "%.1f" % sp["dx"][c], sc["unit"]])
     return out
 
 
-FIELDS = ["day", "time", "file", "level", "az", "src", "x_arcsec", "size_arcsec", "pol", "kind", "f_ghz", "fwhm_pct",
-          "amp_rel", "signif", "n_ch", "stable", "common", "blend", "day_scans", "day_scans_same_f", "harmonic", "B_kG",
+FIELDS = ["day", "time", "file", "level", "az", "src", "x_arcsec", "size_arcsec", "pol", "method", "kind", "f_ghz", "fwhm_pct",
+          "amp_rel", "signif", "n_ch", "stable", "common", "both", "blend", "day_scans", "day_scans_same_f", "harmonic", "B_kG",
           "flux10"]
 
 
 def rowfmt(day, tm, path, sc, c):
     return dict(day=day, time=tm, file=os.path.basename(path), level=sc["level"], az="%g" % sc["az"], src=c["src"],
-                x_arcsec="%.0f" % c["x"], size_arcsec="%.0f" % c["size"], pol=c["pol"], kind=c["kind"], f_ghz="%.3f" % c["f"],
+                x_arcsec="%.0f" % c["x"], size_arcsec="%.0f" % c["size"], pol=c["pol"], method=c.get("method", "integral"), kind=c["kind"], f_ghz="%.3f" % c["f"],
                 fwhm_pct="%.0f" % (100 * c["w"]), amp_rel="%.3f" % c["amp"] if np.isfinite(c["amp"]) else "",
-                signif="%.1f" % c["sig"], n_ch=c["nch"], stable=int(c["stable"]), common=int(c["common"]), blend=int(c["blend"]),
+                signif="%.1f" % c["sig"], n_ch=c["nch"], stable=int(c["stable"]), common=int(c["common"]), both=int(c.get("both", False)), blend=int(c["blend"]),
                 day_scans="", day_scans_same_f="", harmonic=c.get("harmonic", ""), B_kG=c.get("B_kG", ""),
                 flux10="%.4g" % c["flux10"] if np.isfinite(c["flux10"]) else "")
 
@@ -766,9 +860,9 @@ def mode_check(a):
               ", ".join("%.2f GHz %+.0f\"" % b for b in big[:12]) or "none"))
     print("sources %d:" % len(res["sources"]), ", ".join("x=%.0f size=%.0f%s" % (s["x"], s["size"], " blend" if s["blend"] else "") for s in res["sources"]))
     for c in sorted(res["cands"], key=lambda c: -abs(c["sig"]))[:15]:
-        print("  %-10s %s src %d x=%5.0f f=%7.3f GHz fwhm=%3.0f%% S=%6.1f amp=%s stable=%d common=%d %s" % (
-            c["kind"], c["pol"], c["src"], c["x"], c["f"], 100 * c["w"], c["sig"],
-            "%.3f" % c["amp"] if np.isfinite(c["amp"]) else "-", c["stable"], c["common"], c.get("harmonic", "")))
+        print("  %-8s %-10s %s src %d x=%5.0f f=%7.3f GHz fwhm=%3.0f%% S=%6.1f amp=%s stable=%d common=%d both=%d %s" % (
+            c.get("method", ""), c["kind"], c["pol"], c["src"], c["x"], c["f"], 100 * c["w"], c["sig"],
+            "%.3f" % c["amp"] if np.isfinite(c["amp"]) else "-", c["stable"], c["common"], c.get("both", False), c.get("harmonic", "")))
     if res.get("flat") is not None:
         print("common channel ripple removed: rms %.1f%% (from unblended sources)" % (100 * float(np.std(res["flat"]))))
     print("instrumental channels in this scan: %s" % (", ".join("%.2f" % v for v in res.get("badch", [])) or "none"))
@@ -790,8 +884,8 @@ def plot(c, sc, res_spec, path):
     ax[0].errorbar(f, S, yerr=E, fmt=".", ms=3, lw=0.6, color="0.3")
     ax[0].plot(f, C, color="#1E4FB8")
     ax[0].axvline(c["f"], color="#C2410C", lw=0.8)
-    ax[0].set_ylabel("flux %s, %s x arcsec" % (c["pol"], sc["unit"]))
-    ax[0].set_title("%s  src %d x=%.0f\"  %s %.2f GHz  S=%.1f" % (os.path.basename(sc["path"]), c["src"], c["x"], c["kind"], c["f"], c["sig"]), fontsize=9)
+    ax[0].set_ylabel(("flux %s, %s x arcsec" if c.get("method") != "peak" else "peak %s, %s") % (c["pol"], sc["unit"]))
+    ax[0].set_title("%s  src %d x=%.0f\"  %s, %s %.2f GHz  S=%.1f" % (os.path.basename(sc["path"]), c["src"], c["x"], c.get("method", ""), c["kind"], c["f"], c["sig"]), fontsize=9)
     ax[1].plot(f, (S - C) / E, ".", ms=3, color="0.3")
     ax[1].axhline(0, color="0.6", lw=0.6)
     ax[1].set_xscale("log")
@@ -842,11 +936,11 @@ def mode_run(a):
             r = rowfmt(day, tm, p, sc, c)
             rows.append(r)
             if c["kind"] != "inversion" and c["stable"] and not c["common"] and a.plots:
-                best.append((abs(c["sig"]), p, c))
+                best.append((abs(c["sig"]), p, c, sc["unit"]))
         for c in res["nulls"]:
             nulls.append(rowfmt(day, tm, p, sc, c))
         for i in res["inj"]:
-            injr.append(dict(day=day, file=os.path.basename(p), src=i["src"], f_ghz="%.3f" % i["f"], amp_rel=i["amp"],
+            injr.append(dict(day=day, file=os.path.basename(p), src=i["src"], method=i["method"], f_ghz="%.3f" % i["f"], amp_rel=i["amp"],
                              fwhm_pct=100 * i["w"], snr_channel="%.2f" % i["snr_channel"], found=int(i["found"])))
         if (k + 1) % 20 == 0 or k + 1 == len(files):
             el = time.time() - t0
@@ -856,7 +950,7 @@ def mode_run(a):
     for r in rows:
         if r["kind"] == "inversion":
             continue
-        same = {o["file"] for o in rows if o["day"] == r["day"] and o["pol"] == r["pol"] and o["kind"] == r["kind"]
+        same = {o["file"] for o in rows if o["day"] == r["day"] and o["method"] == r["method"] and o["pol"] == r["pol"] and o["kind"] == r["kind"]
                 and o["common"] == 0 and abs(math.log(float(o["f_ghz"]) / float(r["f_ghz"]))) < max(float(o["fwhm_pct"]), float(r["fwhm_pct"])) / 200.0}
         r["day_scans"] = len(by_day.get(r["day"], ()))
         r["day_scans_same_f"] = len(same)
@@ -880,34 +974,31 @@ def mode_run(a):
              "threshold %.1f sigma, widths %s" % (a.thr, ", ".join("%g%%" % (100 * w) for w in WIDTHS)),
              "candidates %d (inversions %d); stable and not common %d" % (len(rows), sum(r["kind"] == "inversion" for r in rows), len(good)),
              "  of them seen in >=2 scans of the day: %d" % sum(int(r["day_scans_same_f"] or 0) >= 2 for r in good),
+             "  by method: integral %d, peak %d; found by both methods %d" % (
+                 sum(r["method"] == "integral" for r in good), sum(r["method"] == "peak" for r in good),
+                 sum(r["both"] == 1 for r in good if r["method"] == "integral")),
              "quiet-Sun pseudo-source detections (false alarms): %d, i.e. %.3f per scan" % (len(nulls), len(nulls) / max(nscan, 1))]
     if injr:
-        lines.append("injected lines amp=%s fwhm=%s: found %d of %d (completeness %.0f%%)" % (
-            inj[0], inj[1], sum(i["found"] for i in injr), len(injr), 100.0 * sum(i["found"] for i in injr) / len(injr)))
-        for lo, hi in ((0, 1), (1, 2), (2, 3), (3, 5), (5, 1e9)):
-            sel = [i for i in injr if lo <= float(i["snr_channel"]) < hi]
-            if sel:
-                lines.append("  line peak / channel noise %s: found %d of %d" % (
-                    "%g..%g" % (lo, hi) if hi < 1e9 else ">=%g" % lo, sum(i["found"] for i in sel), len(sel)))
+        for m in ("integral", "peak"):
+            im = [i for i in injr if i["method"] == m]
+            if not im:
+                continue
+            lines.append("injected lines amp=%s fwhm=%s, %s: found %d of %d (completeness %.0f%%)" % (
+                inj[0], inj[1], m, sum(i["found"] for i in im), len(im), 100.0 * sum(i["found"] for i in im) / len(im)))
+            for lo, hi in ((0, 1), (1, 2), (2, 3), (3, 5), (5, 1e9)):
+                sel = [i for i in im if lo <= float(i["snr_channel"]) < hi]
+                if sel:
+                    lines.append("  line peak / channel noise %s: found %d of %d" % (
+                        "%g..%g" % (lo, hi) if hi < 1e9 else ">=%g" % lo, sum(i["found"] for i in sel), len(sel)))
     if a.plots and best:
         os.makedirs("plots", exist_ok=True)
         best.sort(key=lambda b: -b[0])
         done = 0
-        for s, p, c in best[:a.plots]:
-            sc = read_scan(p)
-            calibrate(sc)
-            background(sc)
-            centres, _ = find_centres(sc)
-            if not centres:
+        for _, p, c, unit in best[:a.plots]:
+            if not c.get("spec"):
                 continue
-            sizes = fit_sizes(sc, centres)
-            j = int(np.argmin([abs(x - c["x"]) for x in centres]))
-            FI, EI, FV, EV = spectra(sc, centres, sizes)
-            S, E = (FI[j], EI[j]) if c["pol"] == "I" else (FV[j], EV[j])
-            C, _ = continuum(sc["freq"], S, E)
-            if C is None:
-                continue
-            plot(c, sc, (sc["freq"], S, E, C), os.path.join("plots", "%s_src%d_%s_%.2fGHz.png" % (os.path.basename(p).split(".")[0], c["src"], c["pol"], c["f"])))
+            plot(c, dict(path=p, unit=unit), c["spec"], os.path.join("plots", "%s_src%d_%s_%s_%.2fGHz.png" % (
+                os.path.basename(p).split(".")[0], c["src"], c["pol"], c["method"], c["f"])))
             done += 1
         lines.append("plots: %d in plots/" % done)
     if spf is not None:
