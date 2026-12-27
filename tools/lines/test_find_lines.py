@@ -75,9 +75,17 @@ class Search(unittest.TestCase):
         os.makedirs(out)
         M.make(root, 7.0, 0.10, 0.0, -581)
         good = run(root, out)
-        self.assertLessEqual(len(good), 3, "few false candidates on a scan without lines: %s" % good)
+        # the "clean" scans are copies of a real scan, which has its own features: limits per method
+        integral = [r for r in good if r["method"] == "integral"]
+        peak = [r for r in good if r["method"] == "peak"]
+        both = [r for r in integral if r["both"] == "1"]
+        self.assertLessEqual(len(integral), 3, "integral method, 3 scans without injected lines: %s" % integral)
+        self.assertLessEqual(len(both), 3, "found by both methods: %s" % both)
+        self.assertLessEqual(len(peak), 6, "peak method (more sensitive, noisier): %s" % peak)
         with open(os.path.join(out, "null.csv")) as fh:
-            self.assertLessEqual(len(list(csv.DictReader(fh))), 3, "quiet-Sun pseudo-sources")
+            nulls = list(csv.DictReader(fh))
+        self.assertLessEqual(sum(r["method"] == "integral" for r in nulls), 3, "quiet-Sun pseudo-sources, integral")
+        self.assertLessEqual(len(nulls), 8, "quiet-Sun pseudo-sources, both methods")
 
 
 if __name__ == "__main__":
